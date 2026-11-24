@@ -25,6 +25,8 @@ Release History
   raised ``configparser.NoOptionError``; it is now treated as unset, thanks to
   `@saisriramlanke <https://github.com/saisriramlanke>`_
   (`#851 <https://github.com/jjjake/internetarchive/pull/851>`_).
+- ``ia account`` looked up an email address as a screenname when its domain had
+  more than two labels (e.g. ``foo@example.co.uk`` or ``foo@mail.example.org``).
 
 5.13.0 (2026-11-16)
 +++++++++++++++++++

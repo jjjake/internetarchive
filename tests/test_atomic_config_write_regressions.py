@@ -15,9 +15,11 @@ def test_config_write_failure_preserves_original(tmp_path, monkeypatch):
         raise OSError('write failed')
 
     monkeypatch.setattr(RawConfigParser, 'write', fail)
-    auth = {'s3': {'access': 'new', 'secret': 'new'},
-            'cookies': {'logged-in-user': 'a', 'logged-in-sig': 'b'},
-            'general': {'screenname': 'test'}}
+    auth = {
+        's3': {'access': 'new', 'secret': 'new'},
+        'cookies': {'logged-in-user': 'a', 'logged-in-sig': 'b'},
+        'general': {'screenname': 'test'},
+    }
     with pytest.raises(OSError, match='write failed'):
         write_config_file(auth, str(path))
     assert path.read_text() == original

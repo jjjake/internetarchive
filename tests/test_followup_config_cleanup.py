@@ -19,7 +19,12 @@ def test_cleanup_failure_does_not_mask_write_error(tmp_path, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr('internetarchive.config.os.unlink', fail_unlink)
         with pytest.raises(RuntimeError, match='write failed'):
-            write_config_file({'s3': {'access': 'a', 'secret': 'b'},
-                               'cookies': {'logged-in-user': 'u', 'logged-in-sig': 's'},
-                               'general': {'screenname': 'name'}}, str(path))
+            write_config_file(
+                {
+                    's3': {'access': 'a', 'secret': 'b'},
+                    'cookies': {'logged-in-user': 'u', 'logged-in-sig': 's'},
+                    'general': {'screenname': 'name'},
+                },
+                str(path),
+            )
     assert path.read_text() == '[s3]\naccess = old\n'

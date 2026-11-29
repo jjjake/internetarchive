@@ -1424,6 +1424,8 @@ class Item(BaseItem):
             filename = body
             body = open(body, 'rb')
         else:
+            if delete:
+                raise ValueError('delete=True requires a local file path')
             filename = key or body.name
 
         size = get_file_size(body)
@@ -1442,11 +1444,12 @@ class Item(BaseItem):
         base_url = f'{self.session.protocol}//s3.us.archive.org/{self.identifier}'
         url = f'{base_url}/{quote(norm_filepath(key).lstrip("/").encode("utf-8"))}'
 
-        # Skip based on checksum.
-        if checksum:
-            md5_sum = get_md5(body)
+        # Skip based on checksum only when a comparison is possible.
+        if checksum and not self.tasks and not debug:
             ia_file = self.get_file(key)
-            if (not self.tasks) and (ia_file) and (ia_file.md5 == md5_sum):
+            if ia_file and ia_file.md5:
+                md5_sum = get_md5(body)
+            if md5_sum is not None and ia_file.md5 == md5_sum:
                 log.info(f'{key} already exists: {url}')
                 if verbose:
                     print(f' {key} already exists, skipping.', file=sys.stderr)

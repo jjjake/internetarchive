@@ -173,9 +173,14 @@ class Catalog:
         try:
             r.raise_for_status()
         except HTTPError as exc:
-            j = r.json()
-            error = j['error']
-            raise HTTPError(error, response=r)
+            try:
+                payload = r.json()
+            except ValueError:
+                raise exc from None
+            error = payload.get('error') if isinstance(payload, dict) else None
+            if not error:
+                raise
+            raise HTTPError(error, response=r, request=r.request) from exc
         return r
 
     def iter_tasks(self, params: MutableMapping | None = None) -> Iterable[CatalogTask]:
@@ -189,17 +194,21 @@ class Catalog:
 
         :returns: collections.Iterable[CatalogTask]
         """
-        params = params or {}
+        params = dict(params or {})
         while True:
             r = self.make_tasks_request(params)
             j = r.json()
-            for row in j.get('value', {}).get('catalog', []):
+            value = j.get('value', {})
+            for row in value.get('catalog', []):
                 yield CatalogTask(row, self)
-            for row in j.get('value', {}).get('history', []):
+            for row in value.get('history', []):
                 yield CatalogTask(row, self)
-            if not j.get('value', {}).get('cursor'):
+            cursor = value.get('cursor')
+            if not cursor:
                 break
-            params['cursor'] = j['value']['cursor']
+            if cursor == params.get('cursor'):
+                raise ValueError('Catalog pagination cursor did not advance')
+            params['cursor'] = cursor
 
     def get_rate_limit(self, cmd: str = 'derive.php') -> dict:
         """Get the current rate limit status for a task command.

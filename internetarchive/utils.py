@@ -362,14 +362,16 @@ def iter_directory(directory: str):
 def recursive_file_count_and_size(files, item=None, checksum=False):
     """Count files and calculate total size, recursing into directories.
 
-    :param files: A filepath, list of filepaths, or dict mapping keys to filepaths.
+    :param files: A filepath, sequence of paths, dict mapping remote names to
+                  local paths, or a file metadata dict containing ``name``.
+                  Nested two-element tuples are remote-name/local-path pairs.
     :param item: An :class:`Item` object used for checksum comparison.
     :param checksum: If ``True``, skip files whose MD5 matches any file in ``item``.
     :returns: A tuple of (total_file_count, total_size_in_bytes).
     """
     if isinstance(files, dict):
-        files = files.values()
-    elif not isinstance(files, (list, set)):
+        files = [files] if files.get('name') else files.values()
+    elif not isinstance(files, (list, tuple, set)):
         files = [files]
     total_files = 0
     total_size = 0

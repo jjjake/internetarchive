@@ -124,7 +124,7 @@ def write_config_file(auth_config: Mapping, config_file=None) -> str:
         # is_xdg will be True iff config_file is ${XDG_CONFIG_HOME}/internetarchive/ia.ini.
         # So create grandparent first if necessary then parent to ensure both have the right mode.
         os.makedirs(os.path.dirname(config_directory), mode=0o700, exist_ok=True)
-        os.mkdir(config_directory, 0o700)
+        os.makedirs(config_directory, mode=0o700, exist_ok=True)
 
     # Create the temporary file with restrictive permissions from the start.
     # Resolve symlinks to preserve the existing write-through behavior.
@@ -142,7 +142,11 @@ def write_config_file(auth_config: Mapping, config_file=None) -> str:
         temporary = None
     finally:
         if temporary is not None:
-            os.unlink(temporary)
+            try:
+                os.unlink(temporary)
+            except OSError:
+                # Preserve the exception that caused the write to fail.
+                pass
 
     return config_file
 

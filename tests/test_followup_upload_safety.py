@@ -1,3 +1,4 @@
+from io import BytesIO
 from unittest.mock import Mock
 
 from requests import Response
@@ -12,8 +13,7 @@ def test_upload_does_not_delete_replaced_source(nasa_item, tmp_path, monkeypatch
     replacement.write_bytes(b'new bytes')
     response = Response()
     response.status_code = 200
-    response._content = b''
-    response._content_consumed = True
+    response.raw = BytesIO(b'')
 
     def send(*args, **kwargs):
         # Modification of the same file is portable even while it is open.
@@ -27,9 +27,16 @@ def test_upload_does_not_delete_replaced_source(nasa_item, tmp_path, monkeypatch
 
 def test_debug_redacts_credentials(capsys):
     item = Mock()
-    item.upload.return_value = [Mock(url='https://s3.us.archive.org/item/file',
-        headers={'Authorization': 'LOW access:secret', 'Cookie': 'private',
-                 'Content-Length': '4'})]
+    item.upload.return_value = [
+        Mock(
+            url='https://s3.us.archive.org/item/file',
+            headers={
+                'Authorization': 'LOW access:secret',
+                'Cookie': 'private',
+                'Content-Length': '4',
+            },
+        )
+    ]
     _upload_files(item, ['file'], {'verbose': False, 'debug': True})
     err = capsys.readouterr().err
     assert 'access:secret' not in err

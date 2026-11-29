@@ -11,7 +11,8 @@ def test_batch_upload_does_not_leak_file_metadata(nasa_item, tmp_path):
     with patch.object(nasa_item, 'upload_file') as upload:
         nasa_item.upload(
             [{'name': str(first), 'title': 'First'}, str(second)],
-            queue_derive=False, headers=headers,
+            queue_derive=False,
+            headers=headers,
         )
     assert upload.call_args_list[0].kwargs['file_metadata'] == {'title': 'First'}
     assert upload.call_args_list[1].kwargs['file_metadata'] is None

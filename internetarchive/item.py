@@ -1473,7 +1473,8 @@ class Item(BaseItem):
             # Skip based on checksum only when a comparison is possible.
             if checksum and not self.tasks and not debug:
                 remote_md5 = (
-                    self.get_file(key).md5 if _remote_files is None
+                    self.get_file(key).md5
+                    if _remote_files is None
                     else _remote_files.get(key, {}).get('md5')
                 )
                 if remote_md5:
@@ -1806,11 +1807,15 @@ class Item(BaseItem):
                 f = os.fsdecode(os.fspath(f))
                 if remote_dir_name is None:
                     remote_dir_name = (
-                        '' if f.endswith(('/', os.sep)) else norm_filepath(f).rstrip('/')
+                        ''
+                        if f.endswith(('/', os.sep))
+                        else norm_filepath(f).rstrip('/')
                     )
                 for filepath, key in iter_directory(f):
                     relative_key = norm_filepath(key).lstrip('/')
-                    key = '/'.join(part for part in (remote_dir_name, relative_key) if part)
+                    key = '/'.join(
+                        part for part in (remote_dir_name, relative_key) if part
+                    )
                     entries.append((filepath, key.lstrip('/'), file_metadata))
             else:
                 if not isinstance(f, (list, tuple)):
@@ -1827,9 +1832,11 @@ class Item(BaseItem):
             sizes = [get_file_size(body) for body, _, _ in entries]
             if any(size is None for size in sizes):
                 raise ValueError('Cannot determine upload batch size')
-            headers['x-archive-size-hint'] = str(sum(sizes))
+            headers['x-archive-size-hint'] = str(
+                sum(size for size in sizes if size is not None)
+            )
 
-        remote_files = None
+        remote_files: dict[str, dict] | None = None
         if len(entries) > 1 and (checksum or delete) and not self.tasks and not debug:
             remote_files = {}
             for remote_file in self.item_metadata.get('files', []):
@@ -1838,7 +1845,9 @@ class Item(BaseItem):
         responses = []
         uploaded = False
         for index, (body, key, file_metadata) in enumerate(entries, 1):
-            lookup_kwargs = {} if remote_files is None else {'_remote_files': remote_files}
+            lookup_kwargs = (
+                {} if remote_files is None else {'_remote_files': remote_files}
+            )
             resp = self.upload_file(
                 body,
                 key=key,
@@ -1860,23 +1869,38 @@ class Item(BaseItem):
                 **lookup_kwargs,
             )
             responses.append(resp)
-            if not debug and resp.status_code is not None:
+            if (
+                not debug
+                and isinstance(resp, Response)
+                and resp.status_code is not None
+            ):
                 uploaded = True
                 if remote_files is not None:
                     # Do not trust the initial metadata after overwriting a key.
                     remote_key = key
                     if remote_key is None:
                         source = body.name if hasattr(body, 'read') else body
-                        remote_key = norm_filepath(os.fsdecode(os.fspath(source))).split('/')[-1]
+                        remote_key = norm_filepath(
+                            os.fsdecode(os.fspath(source))
+                        ).split('/')[-1]
                     remote_files.pop(norm_filepath(remote_key).lstrip('/'), None)
 
-        if queue_derive is True and uploaded and responses[-1].status_code is None:
+        last_response = responses[-1] if responses else None
+        if (
+            queue_derive is True
+            and uploaded
+            and isinstance(last_response, Response)
+            and last_response.status_code is None
+        ):
+            identifier = self.identifier
+            if identifier is None:
+                raise ValueError('Cannot derive an item without an identifier')
             tasks = catalog.Catalog(self.session, request_kwargs)
             tasks.auth = S3Auth(
                 access_key or self.session.access_key,
                 secret_key or self.session.secret_key,
             )
-            tasks.submit_task(self.identifier, 'derive.php').raise_for_status()
+            tasks.submit_task(identifier, 'derive.php').raise_for_status()
         return responses
 
 

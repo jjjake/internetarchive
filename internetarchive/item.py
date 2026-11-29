@@ -1441,15 +1441,17 @@ class Item(BaseItem):
             # Build IA-S3 URL.
             if validate_identifier:
                 validate_s3_identifier(self.identifier or "")
-            key = norm_filepath(filename).split('/')[-1] if key is None else key
+            if key is None:
+                key = norm_filepath(os.fsdecode(os.fspath(filename))).split('/')[-1]
+            key = norm_filepath(key).lstrip('/')
             base_url = f'{self.session.protocol}//s3.us.archive.org/{self.identifier}'
-            url = f'{base_url}/{quote(norm_filepath(key).lstrip("/").encode("utf-8"))}'
+            url = f'{base_url}/{quote(key.encode("utf-8"))}'
 
             # Skip based on checksum only when a comparison is possible.
             if checksum and not self.tasks and not debug:
                 remote_md5 = (
                     self.get_file(key).md5 if _remote_files is None
-                    else _remote_files.get(key.strip('/'), {}).get('md5')
+                    else _remote_files.get(key, {}).get('md5')
                 )
                 if remote_md5:
                     md5_sum = get_md5(body)
@@ -1774,36 +1776,37 @@ class Item(BaseItem):
             if isinstance(f, dict) and f.get('name'):
                 file_metadata = f.copy()
                 f = file_metadata.pop('name')
-            if (isinstance(f, str) and is_dir(f)) or (
+            if (isinstance(f, (str, os.PathLike)) and is_dir(f)) or (
                 isinstance(f, tuple) and is_dir(f[-1])
             ):
                 if isinstance(f, tuple):
-                    remote_dir_name = f[0].strip('/')
+                    remote_dir_name = norm_filepath(str(f[0])).strip('/')
                     f = f[-1]
+                f = os.fsdecode(os.fspath(f))
+                if remote_dir_name is None:
+                    remote_dir_name = (
+                        '' if f.endswith(('/', os.sep)) else norm_filepath(f).rstrip('/')
+                    )
                 for filepath, key in iter_directory(f):
-                    if not f.endswith('/'):
-                        if remote_dir_name:
-                            key = f'{remote_dir_name}{f}/{key}'
-                        else:
-                            key = f'{f}/{key}'
-                    elif remote_dir_name:
-                        key = f'{remote_dir_name}/{key}'
-                    entries.append((filepath, norm_filepath(key), file_metadata))
+                    relative_key = norm_filepath(key).lstrip('/')
+                    key = '/'.join(part for part in (remote_dir_name, relative_key) if part)
+                    entries.append((filepath, key.lstrip('/'), file_metadata))
             else:
                 if not isinstance(f, (list, tuple)):
                     key, body = None, f
                 else:
                     key, body = f
-                if key and not isinstance(key, str):
-                    key = str(key)
+                if key is not None:
+                    key = norm_filepath(str(key)).lstrip('/')
                 entries.append((body, key, file_metadata))
 
         headers = dict(headers or {})
         if entries and not headers.get('x-archive-size-hint'):
             # An upper bound is sufficient; do not hash files in this pass.
-            headers['x-archive-size-hint'] = str(
-                sum(get_file_size(body) or 0 for body, _, _ in entries)
-            )
+            sizes = [get_file_size(body) for body, _, _ in entries]
+            if any(size is None for size in sizes):
+                raise ValueError('Cannot determine upload batch size')
+            headers['x-archive-size-hint'] = str(sum(sizes))
 
         remote_files = None
         if len(entries) > 1 and (checksum or delete) and not self.tasks and not debug:
@@ -1843,8 +1846,8 @@ class Item(BaseItem):
                     remote_key = key
                     if remote_key is None:
                         source = body.name if hasattr(body, 'read') else body
-                        remote_key = norm_filepath(source).split('/')[-1]
-                    remote_files.pop(remote_key.strip('/'), None)
+                        remote_key = norm_filepath(os.fsdecode(os.fspath(source))).split('/')[-1]
+                    remote_files.pop(norm_filepath(remote_key).lstrip('/'), None)
 
         if queue_derive is True and uploaded and responses[-1].status_code is None:
             tasks = catalog.Catalog(self.session, request_kwargs)

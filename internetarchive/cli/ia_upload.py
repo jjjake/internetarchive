@@ -396,7 +396,9 @@ def main(args, parser):  # noqa: PLR0912,C901
                 for _r in r:
                     if args.debug:
                         break
-                    if (not _r.status_code) or (not _r.ok):
+                    if _r.status_code is None:
+                        continue
+                    if not _r.ok:
                         errors = True
                     else:
                         if args.open_after_upload:

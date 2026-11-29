@@ -56,6 +56,7 @@ from internetarchive.utils import parse_dict_cookies
 
 logger = logging.getLogger(__name__)
 
+
 def _with_extended_err(params):
     """Return a copy of ``params`` with ``extended_err=1`` added.
 
@@ -161,7 +162,7 @@ class ArchiveSession(requests.sessions.Session):
         self.access_key: str = self.config.get('s3', {}).get('access')
         self.secret_key: str = self.config.get('s3', {}).get('secret')
         self.http_adapter_kwargs: MutableMapping = dict(http_adapter_kwargs or {})
-        self._http_adapter_settings = {}
+        self._http_adapter_settings: dict[str, tuple[HTTPAdapter, dict]] = {}
         self._connection_local = threading.local()
 
         self.headers = default_headers()  # type: ignore[assignment]
@@ -216,9 +217,12 @@ class ArchiveSession(requests.sessions.Session):
             src_ip, src_port = sock.getsockname()[:2]
             dst_ip, dst_port = sock.getpeername()[:2]
             self._connection_local.info = {
-                'src': f'{src_ip}:{src_port}', 'dst': f'{dst_ip}:{dst_port}',
-                'src_ip': src_ip, 'src_port': src_port,
-                'dst_ip': dst_ip, 'dst_port': dst_port,
+                'src': f'{src_ip}:{src_port}',
+                'dst': f'{dst_ip}:{dst_port}',
+                'src_ip': src_ip,
+                'src_port': src_port,
+                'dst_ip': dst_ip,
+                'dst_port': dst_port,
             }
         except Exception:
             self._connection_local.info = {}
@@ -304,9 +308,10 @@ class ArchiveSession(requests.sessions.Session):
         previous = self._http_adapter_settings.get(prefix)
         adapter = self.adapters.get(prefix)
         if previous is not None and adapter is previous[0] and settings == previous[1]:
-            current = adapter.max_retries
+            current = previous[0].max_retries
             if current is retry or (
-                type(current) is Retry and type(retry) is Retry
+                type(current) is Retry
+                and type(retry) is Retry
                 and vars(current) == vars(retry)
             ):
                 return

@@ -34,7 +34,6 @@ def test_response_destination_does_not_validate_local_path(nasa_item, monkeypatc
     response.close.assert_not_called()
 
 
-
 def test_full_response_to_resume_is_still_verified(nasa_item, tmp_path, monkeypatch):
     file = nasa_item.get_file('nasa_meta.xml')
     file.size = 6

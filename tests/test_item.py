@@ -1,3 +1,4 @@
+import hashlib
 import logging
 import os
 import re
@@ -227,15 +228,23 @@ def test_download_io_error(tmpdir, nasa_item):
 
 
 def test_download_ignore_errors(tmpdir, nasa_item):
+    body = b'test content'
+    file_metadata = next(f for f in nasa_item.files if f['name'] == 'nasa_meta.xml')
+    file_metadata['size'] = str(len(body))
+    file_metadata['md5'] = hashlib.md5(body).hexdigest()
+    options = {'files': 'nasa_meta.xml', 'destdir': str(tmpdir), 'retries': 0}
     with IaRequestsMock() as rsps:
         rsps.add(
             responses.GET,
             DOWNLOAD_URL_RE,
-            body='test content',
+            body=body,
             adding_headers=EXPECTED_LAST_MOD_HEADER,
         )
-        nasa_item.download(files='nasa_meta.xml')
-        nasa_item.download(files='nasa_meta.xml', ignore_errors=True)
+        assert nasa_item.download(**options) == []
+        rsps.reset()
+        rsps.add(responses.GET, DOWNLOAD_URL_RE, body=ConnectionError('test failure'))
+        assert nasa_item.download(ignore_errors=True, **options) == ['nasa_meta.xml']
+        assert tmpdir.join('nasa', 'nasa_meta.xml').read_binary() == body
 
 
 def test_download_ignore_existing(tmpdir, nasa_item):

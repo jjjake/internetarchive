@@ -154,40 +154,41 @@ class Search:
         )
         j = r.json()
         num_found = int(j.get('response', {}).get('numFound', 0))
-        if not self._num_found:
+        if self._num_found is None:
             self._num_found = num_found
         if j.get('error'):
             yield j
         yield from j.get('response', {}).get('docs', [])
 
     def _scrape(self):
+        params = self.params.copy()
         if self.fields:
-            self.params['fields'] = ','.join(self.fields)
+            params['fields'] = ','.join(self.fields)
         if self.sorts:
-            self.params['sorts'] = ','.join(self.sorts)
+            params['sorts'] = ','.join(self.sorts)
         i = 0
         num_found = None
         while True:
             r = self.session.post(
                 self.scrape_url,
-                params=self.params,
+                params=params,
                 auth=self.auth,
                 **self.request_kwargs,
             )
             j = r.json()
             if j.get('error'):
                 yield j
-            if not num_found:
+            if num_found is None:
                 num_found = int(j.get('total') or '0')
-            if not self._num_found:
+            if self._num_found is None:
                 self._num_found = num_found
             self._handle_scrape_error(j)
 
-            self.params['cursor'] = j.get('cursor')
+            params['cursor'] = j.get('cursor')
             for item in j['items']:
                 i += 1
                 yield item
-            if 'cursor' not in j:
+            if not j.get('cursor'):
                 if i != num_found:
                     raise ReadTimeout(
                         'The server failed to return results in the'
@@ -305,7 +306,7 @@ class Search:
 
     @property
     def num_found(self):
-        if not self._num_found:
+        if self._num_found is None:
             if not self.fts and 'page' in self.params:
                 p = self.params.copy()
                 p['output'] = 'json'
@@ -314,7 +315,7 @@ class Search:
                 )
                 j = r.json()
                 num_found = int(j.get('response', {}).get('numFound', 0))
-                if not self._num_found:
+                if self._num_found is None:
                     self._num_found = num_found
             elif not self.fts:
                 p = self.params.copy()

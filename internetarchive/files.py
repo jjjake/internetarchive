@@ -234,7 +234,9 @@ class File(BaseFile):
         headers = headers or {}
         original_headers = dict(headers)
         retries_sleep = 3  # TODO: exponential sleep
-        retrying = False  # for retry loop
+        external_fileobj = fileobj is not None
+        writes_to_path = not (external_fileobj or stdout or return_responses)
+        transfer_started = False
         # Whether the caller supplied an explicit Range header (case-insensitive).
         # An explicit range is an intentional partial fetch and must never trigger
         # auto-resume or full-file checksum validation.
@@ -251,13 +253,13 @@ class File(BaseFile):
             )
 
         if destdir:
-            if not (return_responses or stdout):
+            if writes_to_path:
                 try:
                     os.makedirs(destdir, exist_ok=True)
                 except OSError:
                     pass
-            if os.path.isfile(destdir):
-                raise OSError(f'{destdir} is not a directory!')
+                if os.path.isfile(destdir):
+                    raise OSError(f'{destdir} is not a directory!')
             file_path = os.path.join(destdir, file_path)
 
         # Windows sanitization handled earlier; legacy comment removed.
@@ -292,8 +294,7 @@ class File(BaseFile):
         # Check if we should skip... (never when streaming to stdout: the
         # local filesystem is irrelevant to a stdout download).
         if (
-            not return_responses
-            and not stdout
+            writes_to_path
             and not explicit_range
             and os.path.exists(file_path.encode('utf-8'))
         ):
@@ -339,17 +340,18 @@ class File(BaseFile):
                     return
 
         # Retry loop
+        force_full_download = False
+        verify_resumed = False
         while True:
             headers = original_headers.copy()
             resume = False
             response = None
             try:
-                if parent_dir != '' and not (return_responses or stdout):
+                if parent_dir != '' and writes_to_path:
                     os.makedirs(parent_dir, exist_ok=True)
 
                 if (
-                    not return_responses
-                    and not stdout
+                    writes_to_path
                     and not ignore_existing
                     and self.name != f'{self.identifier}_files.xml'
                     and os.path.exists(file_path.encode('utf-8'))
@@ -365,6 +367,8 @@ class File(BaseFile):
                         0 < st.st_size < self.size
                         and not (checksum or checksum_archive)
                         and not explicit_range
+                        and self.md5
+                        and not force_full_download
                     ):
                         # Recompute the resume Range from the current file size on
                         # every attempt so it stays aligned with the seek offset
@@ -392,12 +396,40 @@ class File(BaseFile):
 
                 response.raise_for_status()
 
+                if resume:
+                    if response.status_code == 200:
+                        # The server ignored Range; replace, rather than append.
+                        resume = False
+                    else:
+                        content_range = response.headers.get('Content-Range', '')
+                        unit, _, value = content_range.partition(' ')
+                        interval, _, total = value.partition('/')
+                        start, _, end = interval.partition('-')
+                        if (
+                            response.status_code != 206
+                            or unit != 'bytes'
+                            or response.headers.get('Content-Encoding', 'identity').lower() != 'identity'
+                            or start != str(st.st_size)
+                            or not end.isdecimal()
+                            or not total.isdecimal()
+                            or int(end) != int(total) - 1
+                            or int(total) != self.size
+                            or int(end) < st.st_size
+                        ):
+                            force_full_download = True
+                            raise OSError(
+                                f'Invalid resume Content-Range: {content_range!r}'
+                            )
+                        verify_resumed = True
+
                 # Check if we should skip based on last modified time...
                 if (
-                    not fileobj
-                    and not return_responses
-                    and not stdout
+                    writes_to_path
                     and not explicit_range
+                    and not (checksum or checksum_archive)
+                    and not verify_resumed
+                    and not transfer_started
+                    and not force_full_download
                     and os.path.exists(file_path.encode('utf-8'))
                 ):
                     st = os.stat(file_path.encode('utf-8'))
@@ -437,12 +469,15 @@ class File(BaseFile):
                     # stdout is its own sink; never fall back to a local file,
                     # even on a retry (which must keep writing to the pipe).
                     fileobj = os.fdopen(sys.stdout.fileno(), 'wb', closefd=False)
-                elif not fileobj or retrying:
+                elif writes_to_path:
                     if resume:
                         fileobj = open(file_path.encode('utf-8'), 'rb+')
                     else:
                         fileobj = open(file_path.encode('utf-8'), 'wb')
 
+                # Once a caller-owned stream has been entered, do not retry
+                # into a different destination or duplicate output on a pipe.
+                transfer_started = True
                 with fileobj, progress_bar as bar:
                     if resume:
                         fileobj.seek(st.st_size)
@@ -454,10 +489,14 @@ class File(BaseFile):
                     if ors:
                         fileobj.write(os.environ.get("ORS", "\n").encode("utf-8"))
 
-                if resume:
+                if verify_resumed:
                     with open(file_path, 'rb') as fh:
-                        local_checksum = utils.get_md5(fh)
+                        local_checksum = (
+                            utils.get_md5(fh)
+                            if os.fstat(fh.fileno()).st_size == self.size else None
+                        )
                     if local_checksum != self.md5:
+                        force_full_download = True
                         msg = (
                             f"\"{file_path}\" corrupt, "
                             "checksums do not match. "
@@ -475,15 +514,20 @@ class File(BaseFile):
                 ReadTimeout,
                 exceptions.InvalidChecksumError,
             ) as exc:
-                # A 416 (Range Not Satisfiable) is a permanent response to an
-                # explicit range request -- retrying cannot help, so fail fast.
+                # An automatic resume can fail when the remote file changed.
+                # Retry from zero; explicit Range requests still fail fast.
                 resp = getattr(exc, 'response', None)
                 unsatisfiable = getattr(resp, 'status_code', None) == 416
-                if retries > 0 and not unsatisfiable:
+                if unsatisfiable and resume:
+                    force_full_download = True
+                    unsatisfiable = False
+                if (
+                    retries > 0 and not unsatisfiable
+                    and (writes_to_path or not transfer_started)
+                ):
                     if response is not None:
                         response.close()
                         response = None
-                    retrying = True
                     retries -= 1
                     msg = (
                         'download failed, sleeping for '
@@ -515,8 +559,8 @@ class File(BaseFile):
                 if response is not None:
                     response.close()
 
-        # Set mtime with timestamp from Last-Modified header
-        if not no_change_timestamp:
+        # Set mtime only on a file written by this download.
+        if writes_to_path and not no_change_timestamp:
             # If we want to set the timestamp to that of the original archive...
             with suppress(OSError):  # Probably file-like object, e.g. sys.stdout.
                 os.utime(file_path.encode('utf-8'), (0, last_mod_mtime))

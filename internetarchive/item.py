@@ -63,7 +63,6 @@ from internetarchive.utils import (
     iter_directory,
     json,
     norm_filepath,
-    recursive_file_count_and_size,
     validate_s3_identifier,
 )
 
@@ -1347,6 +1346,7 @@ class Item(BaseItem):
         debug: bool = False,
         validate_identifier: bool = False,
         request_kwargs: MutableMapping | None = None,
+        _remote_files: Mapping | None = None,
     ) -> Request | Response:
         """Upload a single file to an item. The item will be created
         if it does not exist.
@@ -1447,10 +1447,13 @@ class Item(BaseItem):
 
             # Skip based on checksum only when a comparison is possible.
             if checksum and not self.tasks and not debug:
-                ia_file = self.get_file(key)
-                if ia_file and ia_file.md5:
+                remote_md5 = (
+                    self.get_file(key).md5 if _remote_files is None
+                    else _remote_files.get(key.strip('/'), {}).get('md5')
+                )
+                if remote_md5:
                     md5_sum = get_md5(body)
-                if md5_sum is not None and ia_file.md5 == md5_sum:
+                if md5_sum is not None and remote_md5 == md5_sum:
                     log.info(f'{key} already exists: {url}')
                     if verbose:
                         print(f' {key} already exists, skipping.', file=sys.stderr)
@@ -1759,37 +1762,18 @@ class Item(BaseItem):
             >>> r = item.upload({'remote-name.txt': '/path/to/local/file.txt'})
         """
         queue_derive = True if queue_derive is None else queue_derive
-        total_files = 0
         if isinstance(files, dict):
-            if files.get('name'):
-                files = [files]
-                total_files = 1
-            else:
-                files = list(files.items())
+            files = [files] if files.get('name') else list(files.items())
         if not isinstance(files, (list, tuple)):
             files = [files]
-        if all(isinstance(f, dict) and f.get('name') for f in files):
-            total_files = len(files)
 
-        responses = []
-        file_index = 0
-        headers = dict(headers or {})
-        if (
-            queue_derive or not headers.get('x-archive-size-hint')
-        ) and total_files == 0:
-            total_files, total_size = recursive_file_count_and_size(
-                files, item=self, checksum=checksum
-            )
-            if not headers.get('x-archive-size-hint'):
-                headers['x-archive-size-hint'] = str(total_size)
+        entries = []
         for f in files:
             file_metadata = None
             remote_dir_name = None
-            if isinstance(f, dict):
-                if f.get('name'):
-                    file_metadata = f.copy()
-                    del file_metadata['name']
-                    f = f['name']
+            if isinstance(f, dict) and f.get('name'):
+                file_metadata = f.copy()
+                f = file_metadata.pop('name')
             if (isinstance(f, str) and is_dir(f)) or (
                 isinstance(f, tuple) and is_dir(f[-1])
             ):
@@ -1797,13 +1781,6 @@ class Item(BaseItem):
                     remote_dir_name = f[0].strip('/')
                     f = f[-1]
                 for filepath, key in iter_directory(f):
-                    file_index += 1
-                    # Set derive header if queue_derive is True,
-                    # and this is the last request being made.
-                    if queue_derive is True and file_index >= total_files:
-                        _queue_derive = True
-                    else:
-                        _queue_derive = False
                     if not f.endswith('/'):
                         if remote_dir_name:
                             key = f'{remote_dir_name}{f}/{key}'
@@ -1811,63 +1788,71 @@ class Item(BaseItem):
                             key = f'{f}/{key}'
                     elif remote_dir_name:
                         key = f'{remote_dir_name}/{key}'
-                    key = norm_filepath(key)
-                    resp = self.upload_file(
-                        filepath,
-                        key=key,
-                        metadata=metadata,
-                        file_metadata=file_metadata,
-                        headers=headers,
-                        access_key=access_key,
-                        secret_key=secret_key,
-                        queue_derive=_queue_derive,
-                        verbose=verbose,
-                        verify=verify,
-                        checksum=checksum,
-                        delete=delete,
-                        retries=retries,
-                        retries_sleep=retries_sleep,
-                        debug=debug,
-                        validate_identifier=validate_identifier,
-                        request_kwargs=request_kwargs,
-                    )
-                    responses.append(resp)
+                    entries.append((filepath, norm_filepath(key), file_metadata))
             else:
-                file_index += 1
-                # Set derive header if queue_derive is True,
-                # and this is the last request being made.
-                # if queue_derive is True and file_index >= len(files):
-                if queue_derive is True and file_index >= total_files:
-                    _queue_derive = True
-                else:
-                    _queue_derive = False
-
                 if not isinstance(f, (list, tuple)):
-                    key, body = (None, f)
+                    key, body = None, f
                 else:
                     key, body = f
                 if key and not isinstance(key, str):
                     key = str(key)
-                resp = self.upload_file(
-                    body,
-                    key=key,
-                    metadata=metadata,
-                    file_metadata=file_metadata,
-                    headers=headers,
-                    access_key=access_key,
-                    secret_key=secret_key,
-                    queue_derive=_queue_derive,
-                    verbose=verbose,
-                    verify=verify,
-                    checksum=checksum,
-                    delete=delete,
-                    retries=retries,
-                    retries_sleep=retries_sleep,
-                    debug=debug,
-                    validate_identifier=validate_identifier,
-                    request_kwargs=request_kwargs,
-                )
-                responses.append(resp)
+                entries.append((body, key, file_metadata))
+
+        headers = dict(headers or {})
+        if entries and not headers.get('x-archive-size-hint'):
+            # An upper bound is sufficient; do not hash files in this pass.
+            headers['x-archive-size-hint'] = str(
+                sum(get_file_size(body) or 0 for body, _, _ in entries)
+            )
+
+        remote_files = None
+        if len(entries) > 1 and (checksum or delete) and not self.tasks and not debug:
+            remote_files = {}
+            for remote_file in self.item_metadata.get('files', []):
+                remote_files.setdefault(remote_file.get('name'), remote_file)
+
+        responses = []
+        uploaded = False
+        for index, (body, key, file_metadata) in enumerate(entries, 1):
+            lookup_kwargs = {} if remote_files is None else {'_remote_files': remote_files}
+            resp = self.upload_file(
+                body,
+                key=key,
+                metadata=metadata,
+                file_metadata=file_metadata,
+                headers=headers,
+                access_key=access_key,
+                secret_key=secret_key,
+                queue_derive=queue_derive is True and index == len(entries),
+                verbose=verbose,
+                verify=verify,
+                checksum=checksum,
+                delete=delete,
+                retries=retries,
+                retries_sleep=retries_sleep,
+                debug=debug,
+                validate_identifier=validate_identifier,
+                request_kwargs=request_kwargs,
+                **lookup_kwargs,
+            )
+            responses.append(resp)
+            if not debug and resp.status_code is not None:
+                uploaded = True
+                if remote_files is not None:
+                    # Do not trust the initial metadata after overwriting a key.
+                    remote_key = key
+                    if remote_key is None:
+                        source = body.name if hasattr(body, 'read') else body
+                        remote_key = norm_filepath(source).split('/')[-1]
+                    remote_files.pop(remote_key.strip('/'), None)
+
+        if queue_derive is True and uploaded and responses[-1].status_code is None:
+            tasks = catalog.Catalog(self.session, request_kwargs)
+            tasks.auth = S3Auth(
+                access_key or self.session.access_key,
+                secret_key or self.session.secret_key,
+            )
+            tasks.submit_task(self.identifier, 'derive.php').raise_for_status()
         return responses
 
 

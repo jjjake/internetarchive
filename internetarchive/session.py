@@ -302,12 +302,13 @@ class ArchiveSession(requests.sessions.Session):
         """
         protocol = protocol or self.protocol
         host = host or 'archive.org'
+        options = dict(self.http_adapter_kwargs)
         if max_retries is None:
-            max_retries = self.http_adapter_kwargs.get('max_retries', 3)
+            max_retries = options.get('max_retries', 3)
 
         status_forcelist = status_forcelist or [429, 500, 501, 502, 503, 504]
         if max_retries and isinstance(max_retries, (int, float)):
-            self.http_adapter_kwargs['max_retries'] = Retry(
+            options['max_retries'] = Retry(
                 total=max_retries,
                 connect=max_retries,
                 read=max_retries,
@@ -319,9 +320,9 @@ class ArchiveSession(requests.sessions.Session):
             )
 
         else:
-            self.http_adapter_kwargs['max_retries'] = max_retries
+            options['max_retries'] = max_retries
 
-        max_retries_adapter = HTTPAdapter(**self.http_adapter_kwargs)
+        max_retries_adapter = HTTPAdapter(**options)
         # Don't mount on s3.us.archive.org, only archive.org!
         # IA-S3 requires a more complicated retry workflow.
         self.mount(f'{protocol}//{host}', max_retries_adapter)

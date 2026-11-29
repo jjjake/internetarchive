@@ -166,7 +166,8 @@ class ArchiveSession(requests.sessions.Session):
         self.user_email: str = user_email
         self.access_key: str = self.config.get('s3', {}).get('access')
         self.secret_key: str = self.config.get('s3', {}).get('secret')
-        self.http_adapter_kwargs: MutableMapping = http_adapter_kwargs or {}
+        self.http_adapter_kwargs: MutableMapping = dict(http_adapter_kwargs or {})
+        self._http_adapter_settings = {}
 
         self.headers = default_headers()  # type: ignore[assignment]
         default_user_agent = self._get_user_agent_string()
@@ -301,12 +302,13 @@ class ArchiveSession(requests.sessions.Session):
         :param host: The host to mount your adapter to.
         """
         protocol = protocol or self.protocol
-        host = host or 'archive.org'
+        host = host or self.host
         options = dict(self.http_adapter_kwargs)
         if max_retries is None:
             max_retries = options.get('max_retries', 3)
 
-        status_forcelist = status_forcelist or [429, 500, 501, 502, 503, 504]
+        if status_forcelist is None:
+            status_forcelist = [429, 500, 501, 502, 503, 504]
         if max_retries and isinstance(max_retries, (int, float)):
             options['max_retries'] = Retry(
                 total=max_retries,
@@ -322,10 +324,25 @@ class ArchiveSession(requests.sessions.Session):
         else:
             options['max_retries'] = max_retries
 
+        prefix = f'{protocol}//{host}'
+        settings = dict(options)
+        retries = settings.pop('max_retries')
+        retry = Retry(0, read=False) if retries == 0 else Retry.from_int(retries)
+        previous = self._http_adapter_settings.get(prefix)
+        adapter = self.adapters.get(prefix)
+        if previous is not None and adapter is previous[0] and settings == previous[1]:
+            current = adapter.max_retries
+            if current is retry or (
+                type(current) is Retry and type(retry) is Retry
+                and vars(current) == vars(retry)
+            ):
+                return
+
         max_retries_adapter = HTTPAdapter(**options)
-        # Don't mount on s3.us.archive.org, only archive.org!
-        # IA-S3 requires a more complicated retry workflow.
-        self.mount(f'{protocol}//{host}', max_retries_adapter)
+        self.mount(prefix, max_retries_adapter)
+        self._http_adapter_settings[prefix] = (max_retries_adapter, settings)
+        if previous is not None and previous[0] not in self.adapters.values():
+            previous[0].close()
 
     def set_file_logger(
         self, log_level: str, path: str, logger_name: str = 'internetarchive'

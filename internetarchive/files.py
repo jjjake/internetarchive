@@ -27,8 +27,8 @@ internetarchive.files
 import logging
 import os
 import shutil
-import stat
 import socket
+import stat
 import sys
 import tempfile
 from contextlib import nullcontext, suppress
@@ -478,7 +478,8 @@ class File(BaseFile):
                             os.stat(replacement_target).st_mode
                         )
                         fileobj = tempfile.NamedTemporaryFile(
-                            mode='wb', dir=os.path.dirname(replacement_target),
+                            mode='wb',
+                            dir=os.path.dirname(replacement_target),
                             delete=False,
                         )
                         temporary_path = fileobj.name

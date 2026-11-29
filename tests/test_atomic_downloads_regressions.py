@@ -18,7 +18,11 @@ def test_failed_replacement_preserves_existing_file(nasa_item, tmp_path, monkeyp
     response.iter_content.side_effect = chunks
     monkeypatch.setattr(file.item.session, 'get', Mock(return_value=response))
     monkeypatch.setattr('internetarchive.files.sleep', lambda seconds: None)
-    assert file.download(destdir=str(tmp_path), checksum=True,
-                         retries=1, ignore_errors=True) is False
+    assert (
+        file.download(
+            destdir=str(tmp_path), checksum=True, retries=1, ignore_errors=True
+        )
+        is False
+    )
     assert path.read_bytes() == b'original'
     assert list(tmp_path.iterdir()) == [path]

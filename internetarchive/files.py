@@ -269,8 +269,10 @@ class File(BaseFile):
             if os.name == 'nt' and len(os.path.abspath(file_path)) > 240:
                 log.warning('Long path may cause issues: %s', file_path)
                 if verbose:
-                    print(f' warning: long path may cause issues: {file_path}',
-                          file=sys.stderr)
+                    print(
+                        f' warning: long path may cause issues: {file_path}',
+                        file=sys.stderr,
+                    )
 
         # Check if we should skip... (never when streaming to stdout: the
         # local filesystem is irrelevant to a stdout download).
@@ -390,7 +392,10 @@ class File(BaseFile):
                         if (
                             response.status_code != 206
                             or unit != 'bytes'
-                            or response.headers.get('Content-Encoding', 'identity').lower() != 'identity'
+                            or response.headers.get(
+                                'Content-Encoding', 'identity'
+                            ).lower()
+                            != 'identity'
                             or start != str(st.st_size)
                             or not end.isdecimal()
                             or not total.isdecimal()
@@ -475,7 +480,8 @@ class File(BaseFile):
                     with open(file_path, 'rb') as fh:
                         local_checksum = (
                             utils.get_md5(fh)
-                            if os.fstat(fh.fileno()).st_size == self.size else None
+                            if os.fstat(fh.fileno()).st_size == self.size
+                            else None
                         )
                     if local_checksum != self.md5:
                         force_full_download = True
@@ -505,7 +511,8 @@ class File(BaseFile):
                     force_full_download = True
                     unsatisfiable = False
                 if (
-                    retries > 0 and not unsatisfiable
+                    retries > 0
+                    and not unsatisfiable
                     and (writes_to_path or not transfer_started)
                 ):
                     if response is not None:

@@ -26,6 +26,8 @@ internetarchive.files
 
 import logging
 import os
+import shutil
+import stat
 import socket
 import sys
 import tempfile
@@ -472,12 +474,25 @@ class File(BaseFile):
                     # even on a retry (which must keep writing to the pipe).
                     fileobj = os.fdopen(sys.stdout.fileno(), 'wb', closefd=False)
                 elif writes_to_path:
-                    if resume:
-                        fileobj = open(file_path.encode('utf-8'), 'rb+')
-                    elif os.path.exists(file_path):
-                        # Keep an existing file intact until replacement succeeds.
+                    if resume and not os.path.exists(file_path):
+                        force_full_download = True
+                        raise OSError('Local partial file disappeared before resume')
+                    if os.path.exists(file_path):
+                        # Preserve the original even when resuming a partial file.
+                        # Do not replace the symlink itself; replace its checked target.
+                        replacement_target = os.path.realpath(file_path)
+                        if not utils.is_path_within_directory(
+                            intended_base, replacement_target
+                        ):
+                            raise exceptions.DirectoryTraversalError(
+                                f'Unsafe replacement path: {replacement_target}'
+                            )
+                        replacement_mode = stat.S_IMODE(
+                            os.stat(replacement_target).st_mode
+                        )
                         fileobj = tempfile.NamedTemporaryFile(
-                            mode='wb', dir=parent_dir or '.', delete=False
+                            mode='wb', dir=os.path.dirname(replacement_target),
+                            delete=False,
                         )
                         temporary_path = fileobj.name
                     else:
@@ -488,7 +503,11 @@ class File(BaseFile):
                 transfer_started = True
                 with fileobj, progress_bar as bar:
                     if resume:
-                        fileobj.seek(st.st_size)
+                        with open(file_path, 'rb') as partial:
+                            shutil.copyfileobj(partial, fileobj, length=chunk_size)
+                        if fileobj.tell() != st.st_size:
+                            force_full_download = True
+                            raise OSError('Local partial file changed during resume')
                     for chunk in response.iter_content(chunk_size=chunk_size):
                         if chunk:
                             size = fileobj.write(chunk)
@@ -515,7 +534,8 @@ class File(BaseFile):
                             os.remove(file_path.encode('utf-8'))
                         raise exceptions.InvalidChecksumError(msg)
                 if temporary_path is not None:
-                    os.replace(temporary_path, file_path)
+                    os.chmod(temporary_path, replacement_mode & 0o777)
+                    os.replace(temporary_path, replacement_target)
                     temporary_path = None
                 break
             except (

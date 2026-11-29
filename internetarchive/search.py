@@ -327,7 +327,9 @@ class Search:
                 j = r.json()
                 if j.get('error'):
                     raise ValueError(j['error'])
-                self._num_found = self._parse_total(j.get('response', {}).get('numFound'))
+                self._num_found = self._parse_total(
+                    j.get('response', {}).get('numFound')
+                )
             elif not self.fts:
                 p = self.params.copy()
                 p['total_only'] = 'true'

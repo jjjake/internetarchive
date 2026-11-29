@@ -13,7 +13,7 @@ def test_advanced_search_does_not_mutate_fields_or_params(session, monkeypatch):
     response = Mock()
     response.json.return_value = {'response': {'numFound': 0, 'docs': []}}
     monkeypatch.setattr(session, 'get', Mock(return_value=response))
-    assert list(search._advanced_search()) == []
+    assert list(search._advanced_search()) == []  # noqa: SLF001
     assert fields == ['title']
     assert params == {'rows': 1}
     assert search.params == before
@@ -26,8 +26,8 @@ def test_user_aggregations_can_be_repeated(session, monkeypatch):
     response.json.return_value = {'response': {'aggregations': {'collection': []}}}
     get = Mock(return_value=response)
     monkeypatch.setattr(session, 'get', get)
-    assert list(search._user_aggs()) == [{'collection': []}]
-    assert list(search._user_aggs()) == [{'collection': []}]
+    assert list(search._user_aggs()) == [{'collection': []}]  # noqa: SLF001
+    assert list(search._user_aggs()) == [{'collection': []}]  # noqa: SLF001
     assert search.params == before
     assert get.call_count == 2
 
@@ -40,5 +40,5 @@ def test_fts_missing_scroll_id_does_not_repeat_requests(session, monkeypatch):
     post = Mock(return_value=response)
     monkeypatch.setattr(session, 'post', post)
     with pytest.raises(ValueError, match='without a scroll ID'):
-        list(search._full_text_search())
+        list(search._full_text_search())  # noqa: SLF001
     post.assert_called_once()

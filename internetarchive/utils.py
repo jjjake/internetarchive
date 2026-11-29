@@ -235,6 +235,7 @@ class IterableToFileAdapter:
         # So, this FileAdapter provides pre-encoded output
         self.pre_encode = pre_encode
         self._pending = b''
+        self._offset = 0
 
     def read(self, size: int = -1):
         if size == 0:
@@ -242,7 +243,9 @@ class IterableToFileAdapter:
         chunks = []
         remaining = size
         while size < 0 or remaining > 0:
-            if not self._pending:
+            if self._offset == len(self._pending):
+                self._pending = b''
+                self._offset = 0
                 try:
                     chunk = next(self.iterator)
                 except StopIteration:
@@ -252,14 +255,15 @@ class IterableToFileAdapter:
                 self._pending = chunk
                 if not chunk:
                     continue
-            if size < 0 or len(self._pending) <= remaining:
-                chunks.append(self._pending)
-                remaining -= len(self._pending)
+            available = len(self._pending) - self._offset
+            take = available if size < 0 else min(available, remaining)
+            end = self._offset + take
+            chunks.append(memoryview(self._pending)[self._offset:end])
+            self._offset = end
+            remaining -= take
+            if self._offset == len(self._pending):
                 self._pending = b''
-            else:
-                chunks.append(self._pending[:remaining])
-                self._pending = self._pending[remaining:]
-                remaining = 0
+                self._offset = 0
         return b''.join(chunks)
 
     def __len__(self) -> int:

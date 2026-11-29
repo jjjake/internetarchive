@@ -1429,8 +1429,13 @@ class Item(BaseItem):
             filename = key or body.name
 
         def _source_identity(info):
-            return (info.st_dev, info.st_ino, info.st_size,
-                    info.st_mtime_ns, info.st_ctime_ns)
+            return (
+                info.st_dev,
+                info.st_ino,
+                info.st_size,
+                info.st_mtime_ns,
+                info.st_ctime_ns,
+            )
 
         def _delete_verified_source():
             body.close()

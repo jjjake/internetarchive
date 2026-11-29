@@ -174,14 +174,17 @@ def get_md5(file_object) -> str:
     :param file_object: A file-like object opened in binary mode.
     :returns: The hexadecimal MD5 digest string.
     """
-    m = hashlib.md5()
-    while True:
-        data = file_object.read(8192)
-        if not data:
-            break
-        m.update(data)
     file_object.seek(0, os.SEEK_SET)
-    return m.hexdigest()
+    try:
+        m = hashlib.md5()
+        while True:
+            data = file_object.read(1024 * 1024)
+            if not data:
+                break
+            m.update(data)
+        return m.hexdigest()
+    finally:
+        file_object.seek(0, os.SEEK_SET)
 
 
 def chunk_generator(fp, chunk_size: int):
@@ -369,9 +372,9 @@ def recursive_file_count_and_size(files, item=None, checksum=False):
     total_files = 0
     total_size = 0
     if checksum is True:
-        md5s = [f.get('md5') for f in item.files]
+        md5s = {f.get('md5') for f in item.files}
     else:
-        md5s = []
+        md5s = set()
     if isinstance(files, dict):
         # make sure to use local filenames.
         _files = files.values()

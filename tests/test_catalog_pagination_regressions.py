@@ -1,3 +1,4 @@
+from io import BytesIO
 from unittest.mock import Mock
 
 import pytest
@@ -23,7 +24,7 @@ def test_catalog_non_json_error(session, monkeypatch):
     response = Response()
     response.status_code = 502
     response.url = 'https://archive.org/'
-    response._content = b'<html>Bad gateway</html>'
+    response.raw = BytesIO(b'<html>Bad gateway</html>')
     monkeypatch.setattr(session, 'get', Mock(return_value=response))
     with pytest.raises(HTTPError) as exc:
         catalog.make_tasks_request({})

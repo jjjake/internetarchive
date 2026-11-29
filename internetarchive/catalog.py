@@ -253,8 +253,11 @@ class Catalog:
         if not params.get('summary'):
             params['summary'] = 0
         with self.make_tasks_request(params) as r:
-            tasks = [CatalogTask(json.loads(line.decode('utf-8')), self)
-                     for line in r.iter_lines() if line.strip()]
+            tasks = [
+                CatalogTask(json.loads(line.decode('utf-8')), self)
+                for line in r.iter_lines()
+                if line.strip()
+            ]
 
         all_tasks = sorted(tasks, key=sort_by_date, reverse=True)
         return all_tasks

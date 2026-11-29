@@ -28,6 +28,7 @@ import logging
 import os
 import socket
 import sys
+import tempfile
 from contextlib import nullcontext, suppress
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -346,6 +347,7 @@ class File(BaseFile):
             headers = original_headers.copy()
             resume = False
             response = None
+            temporary_path = None
             try:
                 if parent_dir != '' and writes_to_path:
                     os.makedirs(parent_dir, exist_ok=True)
@@ -472,6 +474,12 @@ class File(BaseFile):
                 elif writes_to_path:
                     if resume:
                         fileobj = open(file_path.encode('utf-8'), 'rb+')
+                    elif os.path.exists(file_path):
+                        # Keep an existing file intact until replacement succeeds.
+                        fileobj = tempfile.NamedTemporaryFile(
+                            mode='wb', dir=parent_dir or '.', delete=False
+                        )
+                        temporary_path = fileobj.name
                     else:
                         fileobj = open(file_path.encode('utf-8'), 'wb')
 
@@ -490,7 +498,7 @@ class File(BaseFile):
                         fileobj.write(os.environ.get("ORS", "\n").encode("utf-8"))
 
                 if verify_resumed:
-                    with open(file_path, 'rb') as fh:
+                    with open(temporary_path or file_path, 'rb') as fh:
                         local_checksum = (
                             utils.get_md5(fh)
                             if os.fstat(fh.fileno()).st_size == self.size else None
@@ -503,8 +511,12 @@ class File(BaseFile):
                             "Remote file may have been modified, "
                             "retry download."
                         )
-                        os.remove(file_path.encode('utf-8'))
+                        if temporary_path is None:
+                            os.remove(file_path.encode('utf-8'))
                         raise exceptions.InvalidChecksumError(msg)
+                if temporary_path is not None:
+                    os.replace(temporary_path, file_path)
+                    temporary_path = None
                 break
             except (
                 RetryError,
@@ -556,6 +568,9 @@ class File(BaseFile):
                 else:
                     raise exc
             finally:
+                if temporary_path is not None:
+                    with suppress(FileNotFoundError):
+                        os.unlink(temporary_path)
                 if response is not None:
                     response.close()
 

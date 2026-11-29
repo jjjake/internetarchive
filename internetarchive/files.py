@@ -38,6 +38,7 @@ from time import sleep
 from urllib.parse import quote
 
 from requests.exceptions import (
+    ChunkedEncodingError,
     ConnectionError,
     ConnectTimeout,
     HTTPError,
@@ -226,7 +227,7 @@ class File(BaseFile):
         ignore_existing = False if ignore_existing is None else ignore_existing
         checksum = False if checksum is None else checksum
         checksum_archive = False if checksum_archive is None else checksum_archive
-        retries = retries or 2
+        retries = 2 if retries is None else retries
         ignore_errors = ignore_errors or False
         return_responses = return_responses or False
         no_change_timestamp = no_change_timestamp or False
@@ -248,51 +249,31 @@ class File(BaseFile):
         self.item.session.mount_http_adapter(max_retries=retries)
         file_path = file_path or self.name
 
-        if os.name == 'nt' and not return_responses:
-            file_path, _ = utils.sanitize_windows_relpath(
-                file_path,
-                verbose=bool(verbose),
-                printer=lambda m: print(m, file=sys.stderr),
-            )
+        parent_dir = ''
+        if writes_to_path:
+            if os.name == 'nt':
+                file_path, _ = utils.sanitize_windows_relpath(
+                    file_path,
+                    verbose=bool(verbose),
+                    printer=lambda m: print(m, file=sys.stderr),
+                )
+            if destdir:
+                os.makedirs(destdir, exist_ok=True)
+                file_path = os.path.join(destdir, file_path)
 
-        if destdir:
-            if writes_to_path:
-                try:
-                    os.makedirs(destdir, exist_ok=True)
-                except OSError:
-                    pass
-                if os.path.isfile(destdir):
-                    raise OSError(f'{destdir} is not a directory!')
-            file_path = os.path.join(destdir, file_path)
-
-        # Windows sanitization handled earlier; legacy comment removed.
-
-        # Directory traversal guard (all platforms). Ensure target path is inside destdir
-        # (or cwd if none provided). Determine intended base directory.
-        intended_base = destdir if destdir else os.getcwd()
-        try:
+            intended_base = destdir if destdir else os.getcwd()
             if not utils.is_path_within_directory(
                 intended_base, os.path.abspath(file_path)
             ):
                 raise exceptions.DirectoryTraversalError(
                     f'Unsafe file path resolved outside destination directory: {file_path}'
                 )
-        except AttributeError:
-            # Fallback if DirectoryTraversalError not present (older versions); re-raise generic.
-            raise OSError(
-                f'Unsafe file path resolved outside destination directory: {file_path}'
-            )
-
-        parent_dir = os.path.dirname(file_path)
-
-        # Warn (not fail) if path length may cause Windows issues (>240 chars typical safe limit)
-        if os.name == 'nt' and len(os.path.abspath(file_path)) > 240:
-            log.warning('Long path may cause issues: %s', file_path)
-            if verbose:
-                print(
-                    f' warning: long path may cause issues: {file_path}',
-                    file=sys.stderr,
-                )
+            parent_dir = os.path.dirname(file_path)
+            if os.name == 'nt' and len(os.path.abspath(file_path)) > 240:
+                log.warning('Long path may cause issues: %s', file_path)
+                if verbose:
+                    print(f' warning: long path may cause issues: {file_path}',
+                          file=sys.stderr)
 
         # Check if we should skip... (never when streaming to stdout: the
         # local filesystem is irrelevant to a stdout download).
@@ -381,6 +362,7 @@ class File(BaseFile):
                         # Preserve any caller-supplied headers; only set Range.
                         headers = {**headers, "Range": f"bytes={st.st_size}-"}
                         resume = True
+                        verify_resumed = True
 
                 response = self.item.session.get(
                     self.url,
@@ -541,7 +523,8 @@ class File(BaseFile):
             except (
                 RetryError,
                 HTTPError,
-                ConnectTimeout,
+                ConnectionError,
+                ChunkedEncodingError,
                 OSError,
                 ReadTimeout,
                 exceptions.InvalidChecksumError,
@@ -585,8 +568,7 @@ class File(BaseFile):
                     print(f' {msg}', file=sys.stderr)
                 if ignore_errors:
                     return False
-                else:
-                    raise exc
+                raise
             finally:
                 if temporary_path is not None:
                     with suppress(FileNotFoundError):

@@ -79,7 +79,7 @@ class Search:
         :param max_retries: Maximum number of retries for failed requests.
                            Defaults to 5.
         """
-        params = params or {}
+        params = dict(params or {})
 
         self.session = archive_session
         self.dsl_fts = False if not dsl_fts else True
@@ -90,9 +90,9 @@ class Search:
         self.query = query
         if self.fts and not self.dsl_fts:
             self.query = f'!L {self.query}'
-        self.fields = fields or []
-        self.sorts = sorts or []
-        self.request_kwargs = request_kwargs or {}
+        self.fields = list(fields or [])
+        self.sorts = list(sorts or [])
+        self.request_kwargs = dict(request_kwargs or {})
         self._num_found = None
         self.fts_url = f'{self.session.protocol}//be-api.us.archive.org/ia-pub-fts-api'
         self.scrape_url = (
@@ -138,19 +138,21 @@ class Search:
         return self.iter_as_results()
 
     def _advanced_search(self):
+        params = self.params.copy()
+        fields = list(self.fields)
         # Always return identifier.
-        if 'identifier' not in self.fields:
-            self.fields.append('identifier')
-        for k, v in enumerate(self.fields):
-            self.params[f'fl[{k}]'] = v
+        if 'identifier' not in fields:
+            fields.append('identifier')
+        for k, v in enumerate(fields):
+            params[f'fl[{k}]'] = v
 
         for i, field in enumerate(self.sorts):
-            self.params[f'sort[{i}]'] = field
+            params[f'sort[{i}]'] = field
 
-        self.params['output'] = 'json'
+        params['output'] = 'json'
 
         r = self.session.get(
-            self.search_url, params=self.params, auth=self.auth, **self.request_kwargs
+            self.search_url, params=params, auth=self.auth, **self.request_kwargs
         )
         j = r.json()
         num_found = int(j.get('response', {}).get('numFound', 0))
@@ -184,7 +186,10 @@ class Search:
                 self._num_found = num_found
             self._handle_scrape_error(j)
 
-            params['cursor'] = j.get('cursor')
+            cursor = j.get('cursor')
+            if cursor and cursor == params.get('cursor'):
+                raise ValueError('Scrape pagination cursor did not advance')
+            params['cursor'] = cursor
             for item in j['items']:
                 i += 1
                 yield item
@@ -277,6 +282,8 @@ class Search:
             yield from hits
             if d['scroll'] is False:
                 break
+            if not scroll_id:
+                raise ValueError('Full-text search returned hits without a scroll ID')
             d['scroll_id'] = scroll_id
 
     def _make_results_generator(self):
@@ -291,12 +298,11 @@ class Search:
 
     def _user_aggs(self):
         """Experimental support for user aggregations."""
-        del self.params['count']  # advanced search will error if this param is present!
-        self.params['page'] = '1'
-        self.params['rows'] = '1'
-        self.params['output'] = 'json'
+        params = self.params.copy()
+        params.pop('count', None)
+        params.update(page='1', rows='1', output='json')
         r = self.session.get(
-            self.search_url, params=self.params, auth=self.auth, **self.request_kwargs
+            self.search_url, params=params, auth=self.auth, **self.request_kwargs
         )
         j = r.json()
         if j.get('error'):
@@ -327,10 +333,11 @@ class Search:
                 self._handle_scrape_error(j)
                 self._num_found = j.get('total')
             else:
-                self.params['q'] = self.query
+                p = self.params.copy()
+                p['q'] = self.query
                 r = self.session.get(
                     self.fts_url,
-                    params=self.params,
+                    params=p,
                     auth=self.auth,
                     **self.request_kwargs,
                 )

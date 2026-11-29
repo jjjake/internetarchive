@@ -27,6 +27,7 @@ internetarchive.config
 from __future__ import annotations
 
 import os
+import tempfile
 from collections import defaultdict
 from collections.abc import Mapping
 from configparser import RawConfigParser
@@ -125,10 +126,23 @@ def write_config_file(auth_config: Mapping, config_file=None) -> str:
         os.makedirs(os.path.dirname(config_directory), mode=0o700, exist_ok=True)
         os.mkdir(config_directory, 0o700)
 
-    # Write config file.
-    with open(config_file, 'w') as fh:
-        os.chmod(config_file, 0o600)
-        config.write(fh)
+    # Create the temporary file with restrictive permissions from the start.
+    # Resolve symlinks to preserve the existing write-through behavior.
+    target = os.path.realpath(config_file)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode='w', dir=os.path.dirname(target), delete=False
+        ) as fh:
+            temporary = fh.name
+            config.write(fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(temporary, target)
+        temporary = None
+    finally:
+        if temporary is not None:
+            os.unlink(temporary)
 
     return config_file
 

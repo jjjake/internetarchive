@@ -10,6 +10,7 @@ def test_filtered_files_receive_metadata(nasa_item, monkeypatch):
     assert list(nasa_item.get_files(formats='JPEG'))
     assert all(calls)
 
+
 def test_filtered_on_the_fly_metadata(nasa_item):
     files = list(nasa_item.get_files(formats='EPUB', on_the_fly=True))
     assert any(f.name == 'nasa.epub' and f.metadata.get('otf') for f in files)

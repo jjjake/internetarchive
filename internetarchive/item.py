@@ -813,16 +813,16 @@ class Item(BaseItem):
             return
 
         # Preserve the first metadata entry for duplicate remote names.
-        first_metadata = {}
+        first_metadata: dict[str | None, dict] = {}
         for f in item_files:
             first_metadata.setdefault(f.get('name'), f)
-        files = set(files)
-        formats = set(formats)
+        file_names = set(files)
+        file_formats = set(formats)
         patterns = flatten_pipe_patterns(glob_pattern)
         exclude_patterns = flatten_pipe_patterns(exclude_pattern)
         for f in item_files:
             name = f.get('name', '')
-            if name in files or f.get('format') in formats:
+            if name in file_names or f.get('format') in file_formats:
                 yield self.get_file(
                     str(name), file_metadata=deepcopy(first_metadata.get(name, f))
                 )
@@ -831,7 +831,8 @@ class Item(BaseItem):
                 for p in patterns:
                     if fnmatch(name, p):
                         yield self.get_file(
-                            str(name), file_metadata=deepcopy(first_metadata.get(name, f))
+                            str(name),
+                            file_metadata=deepcopy(first_metadata.get(name, f)),
                         )
 
     def _download_range_jobs(

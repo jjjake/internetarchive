@@ -232,9 +232,9 @@ class File(BaseFile):
             params.setdefault('cnt', '0')
         timeout = 12 if not timeout else timeout
         headers = headers or {}
+        original_headers = dict(headers)
         retries_sleep = 3  # TODO: exponential sleep
         retrying = False  # for retry loop
-        resume = False  # True when auto-resuming a partial local download
         # Whether the caller supplied an explicit Range header (case-insensitive).
         # An explicit range is an intentional partial fetch and must never trigger
         # auto-resume or full-file checksum validation.
@@ -294,6 +294,7 @@ class File(BaseFile):
         if (
             not return_responses
             and not stdout
+            and not explicit_range
             and os.path.exists(file_path.encode('utf-8'))
         ):
             if checksum_archive:
@@ -339,6 +340,9 @@ class File(BaseFile):
 
         # Retry loop
         while True:
+            headers = original_headers.copy()
+            resume = False
+            response = None
             try:
                 if parent_dir != '' and not (return_responses or stdout):
                     os.makedirs(parent_dir, exist_ok=True)
@@ -358,7 +362,7 @@ class File(BaseFile):
                     # (Resume is also skipped for stdout, since seeking a pipe fails
                     # and there is no local partial file to append to.)
                     if (
-                        st.st_size != self.size
+                        0 < st.st_size < self.size
                         and not (checksum or checksum_archive)
                         and not explicit_range
                     ):
@@ -393,6 +397,7 @@ class File(BaseFile):
                     not fileobj
                     and not return_responses
                     and not stdout
+                    and not explicit_range
                     and os.path.exists(file_path.encode('utf-8'))
                 ):
                     st = os.stat(file_path.encode('utf-8'))
@@ -410,7 +415,9 @@ class File(BaseFile):
                             return
 
                 elif return_responses:
-                    return response
+                    result = response
+                    response = None  # Transfer ownership to the caller.
+                    return result
 
                 if verbose:
                     total = int(response.headers.get('content-length', 0)) or None
@@ -450,9 +457,7 @@ class File(BaseFile):
                 if resume:
                     with open(file_path, 'rb') as fh:
                         local_checksum = utils.get_md5(fh)
-                    try:
-                        assert local_checksum == self.md5
-                    except AssertionError:
+                    if local_checksum != self.md5:
                         msg = (
                             f"\"{file_path}\" corrupt, "
                             "checksums do not match. "
@@ -475,6 +480,9 @@ class File(BaseFile):
                 resp = getattr(exc, 'response', None)
                 unsatisfiable = getattr(resp, 'status_code', None) == 416
                 if retries > 0 and not unsatisfiable:
+                    if response is not None:
+                        response.close()
+                        response = None
                     retrying = True
                     retries -= 1
                     msg = (
@@ -496,18 +504,16 @@ class File(BaseFile):
                 else:
                     msg = f'error downloading file {file_path}, exception raised: {exc}'
                 log.error(msg)
-                # Never touch the local filesystem for a stdout download.
-                if not stdout:
-                    try:
-                        os.remove(file_path)
-                    except OSError:
-                        pass
+                # A failed transfer does not establish local file corruption.
                 if verbose:
                     print(f' {msg}', file=sys.stderr)
                 if ignore_errors:
                     return False
                 else:
                     raise exc
+            finally:
+                if response is not None:
+                    response.close()
 
         # Set mtime with timestamp from Last-Modified header
         if not no_change_timestamp:

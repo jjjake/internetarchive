@@ -154,10 +154,10 @@ class Search:
         r = self.session.get(
             self.search_url, params=params, auth=self.auth, **self.request_kwargs
         )
+        r.raise_for_status()
         j = r.json()
-        num_found = int(j.get('response', {}).get('numFound', 0))
-        if self._num_found is None:
-            self._num_found = num_found
+        if self._num_found is None and not j.get('error'):
+            self._num_found = self._parse_total(j.get('response', {}).get('numFound'))
         if j.get('error'):
             yield j
         yield from j.get('response', {}).get('docs', [])
@@ -170,6 +170,7 @@ class Search:
             params['sorts'] = ','.join(self.sorts)
         i = 0
         num_found = None
+        seen_cursors = {params['cursor']} if params.get('cursor') else set()
         while True:
             r = self.session.post(
                 self.scrape_url,
@@ -180,15 +181,18 @@ class Search:
             j = r.json()
             if j.get('error'):
                 yield j
+            self._handle_scrape_error(j)
+            r.raise_for_status()
             if num_found is None:
-                num_found = int(j.get('total') or '0')
+                num_found = self._parse_total(j.get('total'))
             if self._num_found is None:
                 self._num_found = num_found
-            self._handle_scrape_error(j)
 
             cursor = j.get('cursor')
-            if cursor and cursor == params.get('cursor'):
-                raise ValueError('Scrape pagination cursor did not advance')
+            if cursor:
+                if cursor in seen_cursors:
+                    raise ValueError('Scrape pagination cursor did not advance (cycle)')
+                seen_cursors.add(cursor)
             params['cursor'] = cursor
             for item in j['items']:
                 i += 1
@@ -319,10 +323,11 @@ class Search:
                 r = self.session.get(
                     self.search_url, params=p, auth=self.auth, **self.request_kwargs
                 )
+                r.raise_for_status()
                 j = r.json()
-                num_found = int(j.get('response', {}).get('numFound', 0))
-                if self._num_found is None:
-                    self._num_found = num_found
+                if j.get('error'):
+                    raise ValueError(j['error'])
+                self._num_found = self._parse_total(j.get('response', {}).get('numFound'))
             elif not self.fts:
                 p = self.params.copy()
                 p['total_only'] = 'true'
@@ -331,7 +336,8 @@ class Search:
                 )
                 j = r.json()
                 self._handle_scrape_error(j)
-                self._num_found = j.get('total')
+                r.raise_for_status()
+                self._num_found = self._parse_total(j.get('total'))
             else:
                 p = self.params.copy()
                 p['q'] = self.query
@@ -342,8 +348,19 @@ class Search:
                     **self.request_kwargs,
                 )
                 j = self._fts_response_json(r)
-                self._num_found = j.get('hits', {}).get('total')
+                self._num_found = self._parse_total(j.get('hits', {}).get('total'))
         return self._num_found
+
+    @staticmethod
+    def _parse_total(total):
+        if isinstance(total, dict):
+            total = total.get('value')
+        if isinstance(total, bool) or not isinstance(total, (int, str)):
+            raise ValueError('Search response has no valid total')
+        total = int(total)
+        if total < 0:
+            raise ValueError('Search response has a negative total')
+        return total
 
     def _handle_scrape_error(self, j):
         if 'error' in j:

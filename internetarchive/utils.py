@@ -258,7 +258,7 @@ class IterableToFileAdapter:
             available = len(self._pending) - self._offset
             take = available if size < 0 else min(available, remaining)
             end = self._offset + take
-            chunks.append(memoryview(self._pending)[self._offset:end])
+            chunks.append(memoryview(self._pending)[self._offset : end])
             self._offset = end
             remaining -= take
             if self._offset == len(self._pending):

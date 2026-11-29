@@ -810,21 +810,27 @@ class Item(BaseItem):
         if not any(k for k in [files, formats, glob_pattern]):
             for f in item_files:
                 yield self.get_file(str(f.get('name')), file_metadata=f)
+            return
 
+        # Preserve the first metadata entry for duplicate remote names.
+        first_metadata = {}
         for f in item_files:
-            if f.get('name') in files:
-                yield self.get_file(str(f.get('name')))
-            elif f.get('format') in formats:
-                yield self.get_file(str(f.get('name')))
-            elif glob_pattern:
-                patterns = flatten_pipe_patterns(glob_pattern)
-                exclude_patterns = flatten_pipe_patterns(exclude_pattern)
+            first_metadata.setdefault(f.get('name'), f)
+        files = set(files)
+        formats = set(formats)
+        patterns = flatten_pipe_patterns(glob_pattern)
+        exclude_patterns = flatten_pipe_patterns(exclude_pattern)
+        for f in item_files:
+            name = f.get('name', '')
+            if name in files or f.get('format') in formats:
+                yield self.get_file(str(name), file_metadata=first_metadata[name])
+            elif patterns:
+                # Preserve existing multiplicity for overlapping glob patterns.
                 for p in patterns:
-                    if fnmatch(f.get('name', ''), p):
-                        if not any(
-                            fnmatch(f.get('name', ''), e) for e in exclude_patterns
-                        ):
-                            yield self.get_file(str(f.get('name')))
+                    if fnmatch(name, p) and not any(
+                        fnmatch(name, e) for e in exclude_patterns
+                    ):
+                        yield self.get_file(str(name), file_metadata=first_metadata[name])
 
     def _download_range_jobs(
         self,

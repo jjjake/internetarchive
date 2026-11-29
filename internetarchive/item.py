@@ -1412,7 +1412,7 @@ class Item(BaseItem):
         retries_sleep = retries_sleep or 30
         debug = bool(debug)
         validate_identifier = bool(validate_identifier)
-        request_kwargs = request_kwargs or {}
+        request_kwargs = dict(request_kwargs or {})
         if 'timeout' not in request_kwargs:
             request_kwargs['timeout'] = 120
         md5_sum = None
@@ -1428,7 +1428,25 @@ class Item(BaseItem):
                 raise ValueError('delete=True requires a local file path')
             filename = key or body.name
 
+        def _source_identity(info):
+            return (info.st_dev, info.st_ino, info.st_size,
+                    info.st_mtime_ns, info.st_ctime_ns)
+
+        def _delete_verified_source():
+            body.close()
+            try:
+                current = os.stat(filename, follow_symlinks=False)
+            except FileNotFoundError:
+                return
+            if _source_identity(current) != original_identity:
+                log.warning('Not deleting changed upload source: %s', filename)
+                return
+            os.remove(filename)
+
         try:
+            original_identity = (
+                _source_identity(os.fstat(body.fileno())) if delete else None
+            )
             size = get_file_size(body)
 
             # Support for uploading empty files.
@@ -1463,11 +1481,10 @@ class Item(BaseItem):
                         log.info(
                             f'{key} successfully uploaded to '
                             f'https://archive.org/download/{self.identifier}/{key} '
-                            'and verified, deleting local copy'
+                            'and verified'
                         )
-                        body.close()
+                        _delete_verified_source()
                         body = None
-                        os.remove(filename)
                     else:
                         body.close()
                     # Return an empty response object if checksums match.
@@ -1601,12 +1618,11 @@ class Item(BaseItem):
                 if delete and response.status_code == 200:
                     log.info(
                         f'{key} successfully uploaded to '
-                        f'https://archive.org/download/{self.identifier}/{key} and verified, '
-                        'deleting local copy'
+                        f'https://archive.org/download/{self.identifier}/{key} '
+                        'and verified'
                     )
-                    body.close()
+                    _delete_verified_source()
                     body = None
-                    os.remove(filename)
                 response.close()
                 result = response
                 response = None

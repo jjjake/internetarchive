@@ -189,7 +189,23 @@ def _upload_files(item, files, upload_kwargs, prev_identifier=None):
             for i, r in enumerate(responses):
                 if i != 0:
                     print("---", file=sys.stderr)
-                headers = "\n".join([f" {k}:{v}" for (k, v) in r.headers.items()])
+                sensitive = {
+                    'cookie', 'set-cookie', 'proxy-authorization', 'x-api-key',
+                    'x-auth-token', 'x-amz-security-token', 'x-archive-access-key',
+                    'x-archive-auto-make-bucket-secret', 'x-archive-secret-key',
+                }
+                safe_headers = []
+                for k, v in r.headers.items():
+                    name = k.lower()
+                    if name == 'authorization':
+                        v = (
+                            'LOW [REDACTED]' if str(v).startswith('LOW ')
+                            else '[REDACTED]'
+                        )
+                    elif name in sensitive:
+                        v = '[REDACTED]'
+                    safe_headers.append(f" {k}:{v}")
+                headers = "\n".join(safe_headers)
                 print(f"Endpoint:\n {r.url}\n", file=sys.stderr)
                 print(f"HTTP Headers:\n{headers}", file=sys.stderr)
 

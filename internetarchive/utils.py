@@ -234,16 +234,33 @@ class IterableToFileAdapter:
         # in the Iterator from tqdm.
         # So, this FileAdapter provides pre-encoded output
         self.pre_encode = pre_encode
+        self._pending = b''
 
-    def read(self, size: int = -1):  # TBD: add buffer for `len(data) > size` case
-        if self.pre_encode:
-            # this adapter is intended to emulate the encoding that is usually
-            # done by the http lib.
-            # As of 2022, iso-8859-1 encoding is used to meet the HTTP standard,
-            # see in the cpython repo (https://github.com/python/cpython
-            # Lib/http/client.py lines 246; 1340; or grep 'iso-8859-1'
-            return next(self.iterator, '').encode("iso-8859-1")
-        return next(self.iterator, b'')
+    def read(self, size: int = -1):
+        if size == 0:
+            return b''
+        chunks = []
+        remaining = size
+        while size < 0 or remaining > 0:
+            if not self._pending:
+                try:
+                    chunk = next(self.iterator)
+                except StopIteration:
+                    break
+                if self.pre_encode:
+                    chunk = chunk.encode('iso-8859-1')
+                self._pending = chunk
+                if not chunk:
+                    continue
+            if size < 0 or len(self._pending) <= remaining:
+                chunks.append(self._pending)
+                remaining -= len(self._pending)
+                self._pending = b''
+            else:
+                chunks.append(self._pending[:remaining])
+                self._pending = self._pending[remaining:]
+                remaining = 0
+        return b''.join(chunks)
 
     def __len__(self) -> int:
         return self.length

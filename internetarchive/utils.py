@@ -367,7 +367,9 @@ def recursive_file_count_and_size(files, item=None, checksum=False):
     :param checksum: If ``True``, skip files whose MD5 matches any file in ``item``.
     :returns: A tuple of (total_file_count, total_size_in_bytes).
     """
-    if not isinstance(files, (list, set)):
+    if isinstance(files, dict):
+        files = files.values()
+    elif not isinstance(files, (list, set)):
         files = [files]
     total_files = 0
     total_size = 0
@@ -375,24 +377,12 @@ def recursive_file_count_and_size(files, item=None, checksum=False):
         md5s = {f.get('md5') for f in item.files}
     else:
         md5s = set()
-    if isinstance(files, dict):
-        # make sure to use local filenames.
-        _files = files.values()
-    else:
-        if isinstance(files[0], tuple):
-            _files = dict(files).values()
-        else:
-            _files = files
-    for f in _files:
-        try:
-            is_dir = os.path.isdir(f)
-        except TypeError:
-            try:
-                f = f[0]
-                is_dir = os.path.isdir(f)
-            except (AttributeError, TypeError):
-                is_dir = False
-        if is_dir:
+    for f in files:
+        if isinstance(f, tuple):
+            _, f = f
+        elif isinstance(f, dict):
+            f = f['name']
+        if is_dir(f):
             it = iter_directory(f)
         else:
             it = [(f, None)]
@@ -406,7 +396,10 @@ def recursive_file_count_and_size(files, item=None, checksum=False):
                     lmd5 = get_md5(x)
                 if lmd5 in md5s:
                     continue
-            total_size += get_file_size(x)
+            size = get_file_size(x)
+            if size is None:
+                raise ValueError('Cannot determine file size')
+            total_size += size
             total_files += 1
     return total_files, total_size
 

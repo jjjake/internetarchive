@@ -53,11 +53,11 @@ class Account:
     session: ArchiveSession = field(default_factory=get_session)
 
     API_BASE_URL: str = '/services/xauthn/'
-    # The ``values`` object as received by :meth:`from_json`, including keys
-    # this class has no attribute for. Not a constructor argument, so the
-    # positional and keyword signature is unchanged; left out of ``repr()``
-    # and ``==`` so both behave as before. ``None`` for an Account built
-    # directly.
+    #: The ``values`` object as received by :meth:`from_json`, including keys
+    #: this class has no attribute for. Not a constructor argument, so the
+    #: positional and keyword signature is unchanged; left out of ``repr()``
+    #: and ``==`` so both behave as before. ``None`` for an Account built
+    #: directly.
     raw_values: dict | None = field(default=None, init=False, repr=False, compare=False)
 
     API_INFO_PARAMS: ClassVar[dict[str, str]] = {'op': 'info'}

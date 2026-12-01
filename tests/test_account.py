@@ -1,4 +1,5 @@
 import copy
+import dataclasses
 
 import pytest
 import responses
@@ -80,7 +81,9 @@ def test_from_account_lookup_keeps_extra_keys(session):
             json={'success': True, 'values': {**ACCOUNT_VALUES, **EXTRA_VALUES}},
         )
         account = Account.from_account_lookup('screenname', 'foo', session=session)
-    assert account.to_dict() == {**ACCOUNT_VALUES, **EXTRA_VALUES}
+    d = account.to_dict()
+    assert list(d) == [*KNOWN_KEYS, *EXTRA_VALUES]
+    assert d == {**ACCOUNT_VALUES, **EXTRA_VALUES}
 
 
 @pytest.mark.parametrize('missing', KNOWN_KEYS)
@@ -145,6 +148,7 @@ def test_direct_construction_with_positional_arguments(session):
     account = Account(*args, session, '/custom/')
     assert account.session is session
     assert account.API_BASE_URL == '/custom/'
+    assert account.raw_values is None
     assert account.to_dict() == ACCOUNT_VALUES
 
 
@@ -160,3 +164,25 @@ def test_repr_and_equality_ignore_raw_values(session):
     assert 'raw_values' not in repr(looked_up)
     assert 'comments' not in repr(looked_up)
     assert direct == looked_up
+
+
+def test_raw_values_mutated_in_place_changes_to_dict(session):
+    # raw_values is the Account's own state, like notifications.
+    account = Account.from_json({**ACCOUNT_VALUES, **EXTRA_VALUES}, session)
+    assert account.raw_values is not None
+    account.raw_values['comments'] = 'changed'
+    assert account.to_dict()['comments'] == 'changed'
+
+
+def test_raw_values_cannot_override_a_known_key(session):
+    account = Account.from_json({**ACCOUNT_VALUES, **EXTRA_VALUES}, session)
+    assert account.raw_values is not None
+    account.raw_values['locked'] = True
+    assert account.to_dict()['locked'] is False
+
+
+def test_replace_resets_raw_values(session):
+    account = Account.from_json({**ACCOUNT_VALUES, **EXTRA_VALUES}, session)
+    replaced = dataclasses.replace(account, locked=True)
+    assert replaced.raw_values is None
+    assert list(replaced.to_dict()) == list(KNOWN_KEYS)

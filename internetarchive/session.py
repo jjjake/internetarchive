@@ -630,7 +630,6 @@ class ArchiveSession(requests.sessions.Session):
         task_id: str | int,
         data: dict | None = None,
         headers: dict | None = None,
-        reduced_priority: bool = False,
         request_kwargs: Mapping | None = None,
     ) -> Response:
         """Rerun an archive.org task.
@@ -643,20 +642,11 @@ class ArchiveSession(requests.sessions.Session):
 
         :param headers: Add additional headers to request.
 
-        :param reduced_priority: Submit your rerun at a lower priority.
-                                 This option is helpful to get around rate-limiting.
-                                 Your task will more likely be accepted, but it might
-                                 not run for a long time. Note that you still may be
-                                 subject to rate-limiting.
-
         :param request_kwargs: Keyword arguments to be used in
                                :meth:`requests.sessions.Session.put` request.
 
         :returns: :class:`requests.Response`
         """
-        headers = headers or {}
-        if reduced_priority:
-            headers.update({'X-Accept-Reduced-Priority': '1'})
         return catalog.Catalog(self, request_kwargs).rerun_task(
             task_id,
             data=data,

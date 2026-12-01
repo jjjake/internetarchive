@@ -255,6 +255,19 @@ def test_ia_tasks_rerun_and_cmd_rejected():
         assert len(rsps.calls) == 0
 
 
+def test_ia_tasks_rerun_and_reduced_priority_rejected(capsys):
+    """``--rerun`` plus ``--reduced-priority`` is rejected (exit 2); no request."""
+    with IaRequestsMock(assert_all_requests_are_fired=False) as rsps:
+        ia_call(
+            ['ia', 'tasks', '--rerun', '123', '--reduced-priority'],
+            expected_exit_code=2,
+        )
+        assert len(rsps.calls) == 0
+    assert (
+        '-r/--reduced-priority: not allowed with -R/--rerun' in capsys.readouterr().err
+    )
+
+
 def test_ia_tasks_rerun_ignores_identifier(capsys):
     """A positional identifier with ``--rerun`` is accepted and ignored.
 

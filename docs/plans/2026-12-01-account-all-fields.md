@@ -136,6 +136,11 @@ today's output followed by the extra keys when it sends more.
 - `account.raw_values` is the `Account`'s own state, like `notifications`;
   mutating it in place changes what later `to_dict()` calls return for the
   extra keys. It is documented as the object as received.
+- `copy.copy(account)` shares one `raw_values` dict between the two copies, as
+  it already shares the `notifications` list; `copy.deepcopy` does not.
+- `from_json` now deep-copies its input. Any dict decoded from JSON can be
+  deep-copied; a caller passing an object that cannot be deep-copied inside
+  the dict would now get an error from `copy.deepcopy`. No such use is known.
 
 ### `ia account`
 

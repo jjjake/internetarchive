@@ -1,3 +1,4 @@
+import copy
 from dataclasses import dataclass, field
 from typing import ClassVar
 
@@ -52,6 +53,13 @@ class Account:
     session: ArchiveSession = field(default_factory=get_session)
 
     API_BASE_URL: str = '/services/xauthn/'
+    # The ``values`` object as received by :meth:`from_json`, including keys
+    # this class has no attribute for. Not a constructor argument, so the
+    # positional and keyword signature is unchanged; left out of ``repr()``
+    # and ``==`` so both behave as before. ``None`` for an Account built
+    # directly.
+    raw_values: dict | None = field(default=None, init=False, repr=False, compare=False)
+
     API_INFO_PARAMS: ClassVar[dict[str, str]] = {'op': 'info'}
     API_LOCK_UNLOCK_PARAMS: ClassVar[dict[str, str]] = {'op': 'lock_unlock'}
 
@@ -139,6 +147,10 @@ class Account:
     ) -> "Account":
         """Create an Account from JSON data.
 
+        The ten known keys become attributes. A deep copy of the whole of
+        ``json_data``, including any other keys, is kept in
+        :attr:`raw_values` and returned by :meth:`to_dict`.
+
         :param json_data: A dictionary containing account data.
         :param session: Optional session to use for the request.
         :returns: An instance of Account.
@@ -171,7 +183,7 @@ class Account:
                 f"Expected session to be of type ArchiveSession, got {type(session)}"
             )
 
-        return cls(
+        account = cls(
             locked=json_data["locked"],
             verified=json_data["verified"],
             email=json_data["email"],
@@ -184,6 +196,8 @@ class Account:
             createdate=json_data["createdate"],
             session=session,
         )
+        account.raw_values = copy.deepcopy(json_data)
+        return account
 
     def lock(
         self, comment: str | None = None, session: ArchiveSession | None = None
@@ -226,9 +240,16 @@ class Account:
     def to_dict(self) -> dict:
         """Convert the Account instance to a dictionary.
 
+        The ten known keys come first, in a fixed order, with the current
+        attribute values (an attribute changed after construction is
+        reflected). They are followed by every other key of
+        :attr:`raw_values`, in the order received, each value a deep copy. An
+        Account built directly, without :meth:`from_json`, returns only the ten
+        known keys.
+
         :returns: A dictionary representation of the Account instance.
         """
-        return {
+        d = {
             "locked": self.locked,
             "verified": self.verified,
             "email": self.email,
@@ -240,3 +261,7 @@ class Account:
             "lastlogin": self.lastlogin,
             "createdate": self.createdate,
         }
+        for key, value in (self.raw_values or {}).items():
+            if key not in d:
+                d[key] = copy.deepcopy(value)
+        return d

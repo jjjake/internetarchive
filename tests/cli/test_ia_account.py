@@ -1,6 +1,8 @@
 import json
 
+import pytest
 import responses
+from responses import matchers
 
 from tests.conftest import IaRequestsMock, ia_call
 
@@ -54,3 +56,98 @@ def test_ia_account_request_error_prints_message(capsys):
     out, err = capsys.readouterr()
     assert out == ''
     assert err.startswith('error: Failed to fetch account data: 400')
+
+
+# The ten keys in the order `ia account` prints them.
+KNOWN_KEYS = (
+    'locked',
+    'verified',
+    'email',
+    'canonical_email',
+    'itemname',
+    'screenname',
+    'notifications',
+    'has_disability_access',
+    'lastlogin',
+    'createdate',
+)
+
+# Invented extra keys: the real response shape beyond the ten keys is not known.
+EXTRA_VALUES = {
+    'comments': 'a comment',
+    'nested': {'a': [1, 2], 'b': {'c': 'd'}},
+}
+
+
+def _add_info(rsps, values):
+    rsps.add(
+        responses.POST,
+        XAUTHN_URL,
+        match=[matchers.query_param_matcher({'op': 'info'})],
+        json={'success': True, 'values': values},
+    )
+
+
+def test_ia_account_lookup_output_is_unchanged(capsys):
+    with IaRequestsMock() as rsps:
+        _add_info(rsps, ACCOUNT_VALUES)
+        ia_call(['ia', 'account', 'foo'])
+    out, _err = capsys.readouterr()
+    assert out == json.dumps({k: ACCOUNT_VALUES[k] for k in KNOWN_KEYS}) + '\n'
+
+
+def test_ia_account_lookup_prints_extra_keys(capsys):
+    with IaRequestsMock() as rsps:
+        _add_info(rsps, {**ACCOUNT_VALUES, **EXTRA_VALUES})
+        ia_call(['ia', 'account', 'foo'])
+    out, _err = capsys.readouterr()
+    expected = {**{k: ACCOUNT_VALUES[k] for k in KNOWN_KEYS}, **EXTRA_VALUES}
+    assert out == json.dumps(expected) + '\n'
+
+
+@pytest.mark.parametrize(
+    ('option', 'expected'),
+    [
+        ('--get-email', 'foo@example.com\n'),
+        ('--get-screenname', 'foo\n'),
+        ('--get-itemname', '@foo\n'),
+        ('--is-locked', 'False\n'),
+    ],
+)
+def test_ia_account_get_options_unchanged_with_extra_keys(capsys, option, expected):
+    with IaRequestsMock() as rsps:
+        _add_info(rsps, {**ACCOUNT_VALUES, **EXTRA_VALUES})
+        ia_call(['ia', 'account', 'foo', option])
+    out, err = capsys.readouterr()
+    assert out == expected
+    assert err == ''
+
+
+@pytest.mark.parametrize(('option', 'is_lock'), [('--lock', '1'), ('--unlock', '0')])
+def test_ia_account_lock_options_unchanged_with_extra_keys(capsys, option, is_lock):
+    with IaRequestsMock() as rsps:
+        _add_info(rsps, {**ACCOUNT_VALUES, **EXTRA_VALUES})
+        rsps.add(
+            responses.POST,
+            XAUTHN_URL,
+            match=[matchers.query_param_matcher({'op': 'lock_unlock'})],
+            body='{"success": true}',
+        )
+        ia_call(['ia', 'account', 'foo', option, '--comment', 'why'])
+        lock_body = rsps.calls[1].request.body
+    out, err = capsys.readouterr()
+    assert out == '{"success": true}\n'
+    assert err == ''
+    assert lock_body == f'itemname=%40foo&is_lock={is_lock}&comments=why'
+
+
+def test_ia_account_missing_required_key_raises():
+    values = {**ACCOUNT_VALUES, **EXTRA_VALUES}
+    del values['createdate']
+    with IaRequestsMock() as rsps:
+        _add_info(rsps, values)
+        with pytest.raises(
+            ValueError,
+            match=r'^Missing required requried_field in JSON data: createdate$',
+        ):
+            ia_call(['ia', 'account', 'foo'])

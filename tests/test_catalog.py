@@ -640,20 +640,18 @@ def test_session_rerun_task_merges_data():
         _session().rerun_task(123, data={'priority': 5})
 
 
-def test_session_rerun_task_reduced_priority_header():
-    """``reduced_priority=True`` sends ``X-Accept-Reduced-Priority: 1``."""
+def test_session_rerun_task_forwards_caller_headers():
+    """A caller-supplied ``headers`` value reaches the rerun request."""
     with IaRequestsMock() as rsps:
         rsps.add(responses.PUT, TASKS_URL, json={'success': True})
+        _session().rerun_task(123, headers={'X-Test-Header': 'abc'})
+        assert rsps.calls[0].request.headers['X-Test-Header'] == 'abc'
+
+
+def test_session_rerun_task_has_no_reduced_priority_parameter():
+    """``rerun_task`` does not accept ``reduced_priority``."""
+    with pytest.raises(TypeError):
         _session().rerun_task(123, reduced_priority=True)
-        assert rsps.calls[0].request.headers['X-Accept-Reduced-Priority'] == '1'
-
-
-def test_session_rerun_task_no_reduced_priority_header_by_default():
-    """Without ``reduced_priority`` the ``X-Accept-Reduced-Priority`` header is absent."""
-    with IaRequestsMock() as rsps:
-        rsps.add(responses.PUT, TASKS_URL, json={'success': True})
-        _session().rerun_task(123)
-        assert 'X-Accept-Reduced-Priority' not in rsps.calls[0].request.headers
 
 
 @pytest.mark.parametrize('color', [None, 'green', 'blue'])

@@ -145,7 +145,7 @@ class Catalog:
 
         :returns: the total counts of catalog tasks meeting all criteria
         """
-        params = params or {}
+        params = dict(params or {})
         if identifier:
             params['identifier'] = identifier
         params.update({'summary': 1, 'history': 0, 'catalog': 0})
@@ -173,9 +173,14 @@ class Catalog:
         try:
             r.raise_for_status()
         except HTTPError as exc:
-            j = r.json()
-            error = j['error']
-            raise HTTPError(error, response=r)
+            try:
+                payload = r.json()
+            except ValueError:
+                raise exc from None
+            error = payload.get('error') if isinstance(payload, dict) else None
+            if not error:
+                raise
+            raise HTTPError(error, response=r, request=r.request) from exc
         return r
 
     def iter_tasks(self, params: MutableMapping | None = None) -> Iterable[CatalogTask]:
@@ -189,17 +194,23 @@ class Catalog:
 
         :returns: collections.Iterable[CatalogTask]
         """
-        params = params or {}
+        params = dict(params or {})
+        seen_cursors = {params['cursor']} if params.get('cursor') else set()
         while True:
             r = self.make_tasks_request(params)
             j = r.json()
-            for row in j.get('value', {}).get('catalog', []):
+            value = j.get('value', {})
+            for row in value.get('catalog', []):
                 yield CatalogTask(row, self)
-            for row in j.get('value', {}).get('history', []):
+            for row in value.get('history', []):
                 yield CatalogTask(row, self)
-            if not j.get('value', {}).get('cursor'):
+            cursor = value.get('cursor')
+            if not cursor:
                 break
-            params['cursor'] = j['value']['cursor']
+            if cursor in seen_cursors:
+                raise ValueError('Catalog pagination cursor did not advance (cycle)')
+            seen_cursors.add(cursor)
+            params['cursor'] = cursor
 
     def get_rate_limit(self, cmd: str = 'derive.php') -> dict:
         """Get the current rate limit status for a task command.
@@ -209,19 +220,14 @@ class Catalog:
         :returns: A dict containing rate limit information.
         """
         params = {'rate_limits': 1, 'cmd': cmd}
-        r = self.make_tasks_request(params)
-        line = ''
-        tasks = []
-        for c in r.iter_content():
-            c = c.decode('utf-8')
-            if c == '\n':
-                j = json.loads(line)
-                task = CatalogTask(j, self)
-                tasks.append(task)
-                line = ''
-            line += c
-        j = json.loads(line)
-        return j
+        with self.make_tasks_request(params) as r:
+            result = None
+            for line in r.iter_lines():
+                if line.strip():
+                    result = json.loads(line.decode('utf-8'))
+        if result is None:
+            raise ValueError('Empty rate limit response')
+        return result
 
     def get_tasks(
         self, identifier: str = "", params: dict | None = None
@@ -240,27 +246,18 @@ class Catalog:
 
         :returns: A list of all tasks meeting all criteria.
         """
-        params = params or {}
+        params = dict(params or {})
         if identifier:
             params.update({'identifier': identifier})
         params.update({'limit': 0})
         if not params.get('summary'):
             params['summary'] = 0
-        r = self.make_tasks_request(params)
-        line = ''
-        tasks = []
-        for c in r.iter_content():
-            c = c.decode('utf-8')
-            if c == '\n':
-                j = json.loads(line)
-                task = CatalogTask(j, self)
-                tasks.append(task)
-                line = ''
-            line += c
-        if line.strip():
-            j = json.loads(line)
-            task = CatalogTask(j, self)
-            tasks.append(task)
+        with self.make_tasks_request(params) as r:
+            tasks = [
+                CatalogTask(json.loads(line.decode('utf-8')), self)
+                for line in r.iter_lines()
+                if line.strip()
+            ]
 
         all_tasks = sorted(tasks, key=sort_by_date, reverse=True)
         return all_tasks
@@ -296,13 +293,10 @@ class Catalog:
 
         :returns: :class:`requests.Response`
         """
-        data = data or {}
+        data = dict(data or {})
         data.update({'cmd': cmd, 'identifier': identifier})
         if comment:
-            if 'args' in data:
-                data['args']['comment'] = comment
-            else:
-                data['args'] = {'comment': comment}
+            data['args'] = dict(data.get('args') or {}, comment=comment)
         if priority:
             data['priority'] = priority
         r = self.session.post(
@@ -328,7 +322,7 @@ class Catalog:
 
         :returns: :class:`requests.Response`
         """
-        data = data or {}
+        data = dict(data or {})
         data.update({'task_id': task_id, 'op': 'rerun'})
 
         r = self.session.put(

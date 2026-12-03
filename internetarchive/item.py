@@ -1412,7 +1412,7 @@ class Item(BaseItem):
         retries_sleep = retries_sleep or 30
         debug = bool(debug)
         validate_identifier = bool(validate_identifier)
-        request_kwargs = request_kwargs or {}
+        request_kwargs = dict(request_kwargs or {})
         if 'timeout' not in request_kwargs:
             request_kwargs['timeout'] = 120
         md5_sum = None
@@ -1424,50 +1424,81 @@ class Item(BaseItem):
             filename = body
             body = open(body, 'rb')
         else:
+            if delete:
+                raise ValueError('delete=True requires a local file path')
             filename = key or body.name
 
-        size = get_file_size(body)
+        def _source_identity(info):
+            return (
+                info.st_dev,
+                info.st_ino,
+                info.st_size,
+                info.st_mtime_ns,
+                info.st_ctime_ns,
+            )
 
-        # Support for uploading empty files.
-        if size == 0:
-            _headers['Content-Length'] = '0'
+        def _delete_verified_source():
+            body.close()
+            try:
+                current = os.stat(filename, follow_symlinks=False)
+            except FileNotFoundError:
+                return
+            if _source_identity(current) != original_identity:
+                log.warning('Not deleting changed upload source: %s', filename)
+                return
+            os.remove(filename)
 
-        if not _headers.get('x-archive-size-hint'):
-            _headers['x-archive-size-hint'] = str(size)
+        try:
+            original_identity = (
+                _source_identity(os.fstat(body.fileno())) if delete else None
+            )
+            size = get_file_size(body)
 
-        # Build IA-S3 URL.
-        if validate_identifier:
-            validate_s3_identifier(self.identifier or "")
-        key = norm_filepath(filename).split('/')[-1] if key is None else key
-        base_url = f'{self.session.protocol}//s3.us.archive.org/{self.identifier}'
-        url = f'{base_url}/{quote(norm_filepath(key).lstrip("/").encode("utf-8"))}'
+            # Support for uploading empty files.
+            if size == 0:
+                _headers['Content-Length'] = '0'
 
-        # Skip based on checksum.
-        if checksum:
-            md5_sum = get_md5(body)
-            ia_file = self.get_file(key)
-            if (not self.tasks) and (ia_file) and (ia_file.md5 == md5_sum):
-                log.info(f'{key} already exists: {url}')
-                if verbose:
-                    print(f' {key} already exists, skipping.', file=sys.stderr)
-                if delete:
-                    log.info(
-                        f'{key} successfully uploaded to '
-                        f'https://archive.org/download/{self.identifier}/{key} '
-                        'and verified, deleting local copy'
-                    )
-                    body.close()
-                    os.remove(filename)
-                # Return an empty response object if checksums match.
-                # TODO: Is there a better way to handle this?
+            if not _headers.get('x-archive-size-hint'):
+                _headers['x-archive-size-hint'] = str(size)
+
+            # Build IA-S3 URL.
+            if validate_identifier:
+                validate_s3_identifier(self.identifier or "")
+            key = norm_filepath(filename).split('/')[-1] if key is None else key
+            base_url = f'{self.session.protocol}//s3.us.archive.org/{self.identifier}'
+            url = f'{base_url}/{quote(norm_filepath(key).lstrip("/").encode("utf-8"))}'
+
+            # Skip based on checksum only when a comparison is possible.
+            if checksum and not self.tasks and not debug:
+                ia_file = self.get_file(key)
+                if ia_file and ia_file.md5:
+                    md5_sum = get_md5(body)
+                if md5_sum is not None and ia_file.md5 == md5_sum:
+                    log.info(f'{key} already exists: {url}')
+                    if verbose:
+                        print(f' {key} already exists, skipping.', file=sys.stderr)
+                    if delete:
+                        log.info(
+                            f'{key} successfully uploaded to '
+                            f'https://archive.org/download/{self.identifier}/{key} '
+                            'and verified'
+                        )
+                        _delete_verified_source()
+                        body = None
+                    else:
+                        body.close()
+                    # Return an empty response object if checksums match.
+                    return Response()
+
+            # require the Content-MD5 header when delete is True.
+            if verify or delete:
+                if not md5_sum:
+                    md5_sum = get_md5(body)
+                _headers['Content-MD5'] = md5_sum
+        except BaseException:
+            if body is not None:
                 body.close()
-                return Response()
-
-        # require the Content-MD5 header when delete is True.
-        if verify or delete:
-            if not md5_sum:
-                md5_sum = get_md5(body)
-            _headers['Content-MD5'] = md5_sum
+            raise
 
         def _build_request():
             body.seek(0, os.SEEK_SET)
@@ -1518,10 +1549,12 @@ class Item(BaseItem):
             return request
 
         if debug:
-            prepared_request = self.session.prepare_request(_build_request())
-            body.close()
-            return prepared_request
+            try:
+                return self.session.prepare_request(_build_request())
+            finally:
+                body.close()
         else:
+            response = None
             try:
                 first_try = True
                 while True:
@@ -1567,6 +1600,8 @@ class Item(BaseItem):
                         if b'appears to be spam' in response.content:
                             log.info('detected as spam, upload failed')
                             break
+                        response.close()
+                        response = None
                         log.info(error_msg)
                         if verbose:
                             print(f' warning: {error_msg}', file=sys.stderr)
@@ -1583,13 +1618,15 @@ class Item(BaseItem):
                 if delete and response.status_code == 200:
                     log.info(
                         f'{key} successfully uploaded to '
-                        f'https://archive.org/download/{self.identifier}/{key} and verified, '
-                        'deleting local copy'
+                        f'https://archive.org/download/{self.identifier}/{key} '
+                        'and verified'
                     )
-                    body.close()
-                    os.remove(filename)
+                    _delete_verified_source()
+                    body = None
                 response.close()
-                return response
+                result = response
+                response = None
+                return result
             except ConnectionResetError as exc:
                 # Get connection info from thread-local storage
                 conn_info = self.session.get_connection_info()
@@ -1677,7 +1714,12 @@ class Item(BaseItem):
                 # Raise HTTPError with error message.
                 raise type(exc)(error_msg, response=exc.response, request=exc.request)
             finally:
-                body.close()
+                try:
+                    if response is not None:
+                        response.close()
+                finally:
+                    if body is not None:
+                        body.close()
 
     def upload(
         self,
@@ -1738,7 +1780,6 @@ class Item(BaseItem):
             >>> r = item.upload({'remote-name.txt': '/path/to/local/file.txt'})
         """
         queue_derive = True if queue_derive is None else queue_derive
-        remote_dir_name = None
         total_files = 0
         if isinstance(files, dict):
             if files.get('name'):
@@ -1753,7 +1794,7 @@ class Item(BaseItem):
 
         responses = []
         file_index = 0
-        headers = headers or {}
+        headers = dict(headers or {})
         if (
             queue_derive or not headers.get('x-archive-size-hint')
         ) and total_files == 0:
@@ -1762,8 +1803,9 @@ class Item(BaseItem):
             )
             if not headers.get('x-archive-size-hint'):
                 headers['x-archive-size-hint'] = str(total_size)
-        file_metadata = None
         for f in files:
+            file_metadata = None
+            remote_dir_name = None
             if isinstance(f, dict):
                 if f.get('name'):
                     file_metadata = f.copy()

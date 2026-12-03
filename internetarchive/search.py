@@ -79,7 +79,7 @@ class Search:
         :param max_retries: Maximum number of retries for failed requests.
                            Defaults to 5.
         """
-        params = params or {}
+        params = dict(params or {})
 
         self.session = archive_session
         self.dsl_fts = False if not dsl_fts else True
@@ -90,9 +90,9 @@ class Search:
         self.query = query
         if self.fts and not self.dsl_fts:
             self.query = f'!L {self.query}'
-        self.fields = fields or []
-        self.sorts = sorts or []
-        self.request_kwargs = request_kwargs or {}
+        self.fields = list(fields or [])
+        self.sorts = list(sorts or [])
+        self.request_kwargs = dict(request_kwargs or {})
         self._num_found = None
         self.fts_url = f'{self.session.protocol}//be-api.us.archive.org/ia-pub-fts-api'
         self.scrape_url = (
@@ -138,56 +138,66 @@ class Search:
         return self.iter_as_results()
 
     def _advanced_search(self):
+        params = self.params.copy()
+        fields = list(self.fields)
         # Always return identifier.
-        if 'identifier' not in self.fields:
-            self.fields.append('identifier')
-        for k, v in enumerate(self.fields):
-            self.params[f'fl[{k}]'] = v
+        if 'identifier' not in fields:
+            fields.append('identifier')
+        for k, v in enumerate(fields):
+            params[f'fl[{k}]'] = v
 
         for i, field in enumerate(self.sorts):
-            self.params[f'sort[{i}]'] = field
+            params[f'sort[{i}]'] = field
 
-        self.params['output'] = 'json'
+        params['output'] = 'json'
 
         r = self.session.get(
-            self.search_url, params=self.params, auth=self.auth, **self.request_kwargs
+            self.search_url, params=params, auth=self.auth, **self.request_kwargs
         )
+        r.raise_for_status()
         j = r.json()
-        num_found = int(j.get('response', {}).get('numFound', 0))
-        if not self._num_found:
-            self._num_found = num_found
+        if self._num_found is None and not j.get('error'):
+            self._num_found = self._parse_total(j.get('response', {}).get('numFound'))
         if j.get('error'):
             yield j
         yield from j.get('response', {}).get('docs', [])
 
     def _scrape(self):
+        params = self.params.copy()
         if self.fields:
-            self.params['fields'] = ','.join(self.fields)
+            params['fields'] = ','.join(self.fields)
         if self.sorts:
-            self.params['sorts'] = ','.join(self.sorts)
+            params['sorts'] = ','.join(self.sorts)
         i = 0
         num_found = None
+        seen_cursors = {params['cursor']} if params.get('cursor') else set()
         while True:
             r = self.session.post(
                 self.scrape_url,
-                params=self.params,
+                params=params,
                 auth=self.auth,
                 **self.request_kwargs,
             )
             j = r.json()
             if j.get('error'):
                 yield j
-            if not num_found:
-                num_found = int(j.get('total') or '0')
-            if not self._num_found:
-                self._num_found = num_found
             self._handle_scrape_error(j)
+            r.raise_for_status()
+            if num_found is None:
+                num_found = self._parse_total(j.get('total'))
+            if self._num_found is None:
+                self._num_found = num_found
 
-            self.params['cursor'] = j.get('cursor')
+            cursor = j.get('cursor')
+            if cursor:
+                if cursor in seen_cursors:
+                    raise ValueError('Scrape pagination cursor did not advance (cycle)')
+                seen_cursors.add(cursor)
+            params['cursor'] = cursor
             for item in j['items']:
                 i += 1
                 yield item
-            if 'cursor' not in j:
+            if not j.get('cursor'):
                 if i != num_found:
                     raise ReadTimeout(
                         'The server failed to return results in the'
@@ -276,6 +286,8 @@ class Search:
             yield from hits
             if d['scroll'] is False:
                 break
+            if not scroll_id:
+                raise ValueError('Full-text search returned hits without a scroll ID')
             d['scroll_id'] = scroll_id
 
     def _make_results_generator(self):
@@ -290,12 +302,11 @@ class Search:
 
     def _user_aggs(self):
         """Experimental support for user aggregations."""
-        del self.params['count']  # advanced search will error if this param is present!
-        self.params['page'] = '1'
-        self.params['rows'] = '1'
-        self.params['output'] = 'json'
+        params = self.params.copy()
+        params.pop('count', None)
+        params.update(page='1', rows='1', output='json')
         r = self.session.get(
-            self.search_url, params=self.params, auth=self.auth, **self.request_kwargs
+            self.search_url, params=params, auth=self.auth, **self.request_kwargs
         )
         j = r.json()
         if j.get('error'):
@@ -305,17 +316,20 @@ class Search:
 
     @property
     def num_found(self):
-        if not self._num_found:
+        if self._num_found is None:
             if not self.fts and 'page' in self.params:
                 p = self.params.copy()
                 p['output'] = 'json'
                 r = self.session.get(
                     self.search_url, params=p, auth=self.auth, **self.request_kwargs
                 )
+                r.raise_for_status()
                 j = r.json()
-                num_found = int(j.get('response', {}).get('numFound', 0))
-                if not self._num_found:
-                    self._num_found = num_found
+                if j.get('error'):
+                    raise ValueError(j['error'])
+                self._num_found = self._parse_total(
+                    j.get('response', {}).get('numFound')
+                )
             elif not self.fts:
                 p = self.params.copy()
                 p['total_only'] = 'true'
@@ -324,18 +338,31 @@ class Search:
                 )
                 j = r.json()
                 self._handle_scrape_error(j)
-                self._num_found = j.get('total')
+                r.raise_for_status()
+                self._num_found = self._parse_total(j.get('total'))
             else:
-                self.params['q'] = self.query
+                p = self.params.copy()
+                p['q'] = self.query
                 r = self.session.get(
                     self.fts_url,
-                    params=self.params,
+                    params=p,
                     auth=self.auth,
                     **self.request_kwargs,
                 )
                 j = self._fts_response_json(r)
-                self._num_found = j.get('hits', {}).get('total')
+                self._num_found = self._parse_total(j.get('hits', {}).get('total'))
         return self._num_found
+
+    @staticmethod
+    def _parse_total(total):
+        if isinstance(total, dict):
+            total = total.get('value')
+        if isinstance(total, bool) or not isinstance(total, (int, str)):
+            raise ValueError('Search response has no valid total')
+        total = int(total)
+        if total < 0:
+            raise ValueError('Search response has a negative total')
+        return total
 
     def _handle_scrape_error(self, j):
         if 'error' in j:

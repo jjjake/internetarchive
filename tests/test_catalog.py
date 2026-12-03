@@ -3,6 +3,7 @@ import json
 import pytest
 import requests
 import responses
+from urllib3.util.retry import Retry
 
 import internetarchive.catalog as catalog_mod
 from internetarchive import get_session
@@ -681,3 +682,173 @@ def test_catalog_task_rerun_red_task_sends_request():
         )
         r = task.rerun()
     assert r.json() == {'success': True}
+
+
+def _record_sleep(monkeypatch):
+    """Replace ``time.sleep`` in the catalog module and return the waits asked for."""
+    waits = []
+    monkeypatch.setattr(catalog_mod.time, 'sleep', waits.append)
+    return waits
+
+
+def test_rerun_task_200_is_sent_once(monkeypatch):
+    """A rerun answered 200 is sent once and does not wait."""
+    waits = _record_sleep(monkeypatch)
+    with IaRequestsMock() as rsps:
+        rsps.add(responses.PUT, TASKS_URL, json={'success': True})
+        r = _session().rerun_task(123)
+        assert len(rsps.calls) == 1
+    assert r.status_code == 200
+    assert waits == []
+
+
+def test_rerun_task_retries_429_then_succeeds(monkeypatch):
+    """A rerun answered 429 is sent again, and the 200 that follows is returned."""
+    _record_sleep(monkeypatch)
+    with IaRequestsMock() as rsps:
+        rsps.add(responses.PUT, TASKS_URL, status=429, json={'success': False})
+        rsps.add(responses.PUT, TASKS_URL, json={'success': True})
+        r = _session().rerun_task(123)
+        assert len(rsps.calls) == 2
+        for call in rsps.calls:
+            assert json.loads(call.request.body) == {'op': 'rerun', 'task_id': 123}
+    assert r.status_code == 200
+    assert r.json() == {'success': True}
+
+
+def test_rerun_task_429_waits_for_retry_after(monkeypatch):
+    """The wait before re-sending a rerun is the 429's ``Retry-After`` value."""
+    waits = _record_sleep(monkeypatch)
+    with IaRequestsMock() as rsps:
+        rsps.add(
+            responses.PUT,
+            TASKS_URL,
+            status=429,
+            headers={'Retry-After': '7'},
+            json={'success': False},
+        )
+        rsps.add(responses.PUT, TASKS_URL, json={'success': True})
+        r = _session().rerun_task(123)
+    assert r.status_code == 200
+    assert waits == [7]
+
+
+def test_rerun_task_429_without_retry_after_uses_session_backoff(monkeypatch):
+    """Without ``Retry-After`` the wait follows the session's retry backoff.
+
+    The session's ``Retry`` has ``backoff_factor=1``, which urllib3 turns into
+    no wait before the first retry, then 2 seconds, then 4.
+    """
+    waits = _record_sleep(monkeypatch)
+    with IaRequestsMock() as rsps:
+        rsps.add(responses.PUT, TASKS_URL, status=429, json={'success': False})
+        rsps.add(responses.PUT, TASKS_URL, status=429, json={'success': False})
+        rsps.add(responses.PUT, TASKS_URL, status=429, json={'success': False})
+        rsps.add(responses.PUT, TASKS_URL, json={'success': True})
+        r = _session().rerun_task(123)
+        assert len(rsps.calls) == 4
+    assert r.status_code == 200
+    assert waits == [0, 2, 4]
+
+
+def test_rerun_task_429_every_try_returns_429(monkeypatch):
+    """When every try is answered 429 the last 429 response is returned.
+
+    The session default of three retries means four requests in all, the
+    same count a task submission gets; no exception is raised, as before.
+    """
+    _record_sleep(monkeypatch)
+    with IaRequestsMock() as rsps:
+        rsps.add(
+            responses.PUT,
+            TASKS_URL,
+            status=429,
+            headers={'Retry-After': '1'},
+            json={'success': False, 'error': 'rate limited'},
+        )
+        r = Catalog(_session()).rerun_task(123)
+        assert len(rsps.calls) == 4
+    assert isinstance(r, requests.Response)
+    assert r.status_code == 429
+    assert r.json() == {'success': False, 'error': 'rate limited'}
+
+
+@pytest.mark.parametrize(('max_retries', 'expected_calls'), [(0, 1), (1, 2)])
+def test_rerun_task_429_follows_session_max_retries(
+    monkeypatch, max_retries, expected_calls
+):
+    """The session's ``max_retries`` setting governs how often a rerun is re-sent."""
+    _record_sleep(monkeypatch)
+    s = get_session(
+        config={'s3': {'access': 'access', 'secret': 'secret'}},
+        http_adapter_kwargs={'max_retries': max_retries},
+    )
+    with IaRequestsMock() as rsps:
+        rsps.add(responses.PUT, TASKS_URL, status=429, json={'success': False})
+        r = s.rerun_task(123)
+        assert len(rsps.calls) == expected_calls
+    assert r.status_code == 429
+
+
+@pytest.mark.parametrize('status', [500, 502, 503])
+def test_rerun_task_5xx_is_not_retried(monkeypatch, status):
+    """A 5xx rerun is returned as is: it may have been accepted, so it is not re-sent."""
+    waits = _record_sleep(monkeypatch)
+    with IaRequestsMock() as rsps:
+        rsps.add(responses.PUT, TASKS_URL, status=status, json={'success': False})
+        r = _session().rerun_task(123)
+        assert len(rsps.calls) == 1
+    assert r.status_code == status
+    assert waits == []
+
+
+def test_catalog_task_rerun_retries_429(monkeypatch):
+    """``CatalogTask.rerun`` gets the same 429 retry as ``rerun_task``."""
+    _record_sleep(monkeypatch)
+    task = CatalogTask({'task_id': 123, 'color': 'red'}, Catalog(_session()))
+    with IaRequestsMock() as rsps:
+        rsps.add(responses.PUT, TASKS_URL, status=429, json={'success': False})
+        rsps.add(responses.PUT, TASKS_URL, json={'success': True})
+        r = task.rerun()
+        assert len(rsps.calls) == 2
+    assert r.status_code == 200
+
+
+def test_other_archive_org_put_429_is_not_retried():
+    """A PUT to archive.org other than a rerun (here, adding a flag) is not re-sent on 429."""
+    s = _session()
+    item = s.get_item('nasa', item_metadata={'metadata': {'identifier': 'nasa'}})
+    with IaRequestsMock() as rsps:
+        rsps.add(
+            responses.PUT, 'https://archive.org/services/flags/admin.php', status=429
+        )
+        r = item.add_flag('test', user='@test')
+        assert len(rsps.calls) == 1
+    assert r.status_code == 429
+
+
+def test_rerun_task_429_not_retried_again_when_policy_allows_put(monkeypatch):
+    """A session policy that already retries PUT is not doubled by the rerun retry.
+
+    The adapter's own retries (here emulated by ``responses``) re-send the
+    PUT; ``rerun_task`` returns what the adapter returns without re-sending.
+    """
+    monkeypatch.setattr('urllib3.util.retry.time.sleep', lambda *a: None)
+    waits = _record_sleep(monkeypatch)
+    s = get_session(
+        config={'s3': {'access': 'access', 'secret': 'secret'}},
+        http_adapter_kwargs={
+            'max_retries': Retry(
+                total=1,
+                allowed_methods=None,
+                status_forcelist=[429],
+                raise_on_status=False,
+            )
+        },
+    )
+    with IaRequestsMock() as rsps:
+        rsps.add(responses.PUT, TASKS_URL, status=429, json={'success': False})
+        r = s.rerun_task(123)
+        assert len(rsps.calls) == 2
+    assert r.status_code == 429
+    assert waits == []

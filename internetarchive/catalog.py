@@ -36,6 +36,8 @@ from logging import getLogger
 import requests
 from requests import Response
 from requests.exceptions import HTTPError
+from urllib3.exceptions import InvalidHeader, MaxRetryError
+from urllib3.util.retry import Retry
 
 from internetarchive import auth
 from internetarchive import session as ia_session
@@ -79,6 +81,31 @@ def _is_transient_error(exc: requests.exceptions.RequestException) -> bool:
             requests.exceptions.Timeout,
         ),
     )
+
+
+def _rerun_retry_wait(retry: Retry, response: Response) -> float:
+    """Return how many seconds to wait before re-sending a rate-limited rerun.
+
+    This follows :meth:`urllib3.util.retry.Retry.sleep`: a positive
+    ``Retry-After`` value is used when the policy respects that header,
+    otherwise the policy's backoff time. An unparsable ``Retry-After`` falls
+    back to the backoff time rather than failing the rerun.
+
+    :param retry: The retry policy, already incremented for this 429.
+
+    :param response: The 429 response.
+
+    :returns: The number of seconds to wait.
+    """
+    value = response.headers.get('Retry-After')
+    if retry.respect_retry_after_header and value is not None:
+        try:
+            retry_after = retry.parse_retry_after(value)
+        except InvalidHeader:
+            retry_after = 0
+        if retry_after:
+            return retry_after
+    return retry.get_backoff_time()
 
 
 def sort_by_date(task_dict: CatalogTask) -> datetime:
@@ -326,15 +353,53 @@ class Catalog:
 
         :param headers: Add additional headers to request.
 
-        :returns: :class:`requests.Response`
+        A rerun is sent with ``PUT``, which the session's retry policy does
+        not cover, so a ``429 Too Many Requests`` is retried here instead:
+        the rerun is re-sent when the session would retry a 429 for a task
+        submission, with the same number of tries and backoff, waiting for
+        the ``Retry-After`` header's value when the server sends one. A 429
+        means the rerun was not accepted, so re-sending it is safe. Other
+        error responses, 5xx included, are returned without a retry, as the
+        rerun may have been accepted.
+
+        :returns: :class:`requests.Response`. When every try is answered
+                  429, the last 429 response is returned.
         """
         data = data or {}
         data.update({'task_id': task_id, 'op': 'rerun'})
 
-        r = self.session.put(
-            self.url, json=data, auth=self.auth, headers=headers, **self.request_kwargs
-        )
-        return r
+        # The session's retry policy for the tasks API URL (``Retry(0)``,
+        # no retries, if no retrying adapter is mounted there).
+        retry = getattr(self.session.get_adapter(self.url), 'max_retries', None)
+        if not isinstance(retry, Retry):
+            retry = Retry(0, read=False)
+        while True:
+            r = self.session.put(
+                self.url,
+                json=data,
+                auth=self.auth,
+                headers=headers,
+                **self.request_kwargs,
+            )
+            has_retry_after = 'Retry-After' in r.headers
+            # Ask the session's policy whether it would retry this 429 for a
+            # task submission (a POST to the same URL). A policy that allows
+            # PUT has already retried the rerun in the adapter: do not retry
+            # it a second time here.
+            if (
+                r.status_code != 429
+                or retry.is_retry('PUT', 429, has_retry_after)
+                or not retry.is_retry('POST', 429, has_retry_after)
+            ):
+                return r
+            try:
+                retry = retry.increment(method='PUT', url=self.url, response=r.raw)
+            except MaxRetryError:
+                return r
+            wait = _rerun_retry_wait(retry, r)
+            log.info(f'task rerun got 429, retrying in {wait} seconds')
+            r.close()
+            time.sleep(wait)
 
 
 class CatalogTask:

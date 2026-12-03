@@ -506,6 +506,10 @@ To rerun a failed task, use ``-R/--rerun`` with the task id:
 
     $ ia tasks --rerun <task_id>
 
+A rerun refused with ``429 Too Many Requests`` is sent again, up to the
+same number of times as a task submission, waiting as long as the server's
+``Retry-After`` header asks.
+
 See ``ia tasks --help`` for more details.
 
 

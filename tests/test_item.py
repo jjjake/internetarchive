@@ -551,6 +551,21 @@ def test_upload_503(capsys, nasa_item):
             assert 'warning: s3 is overloaded' in err
 
 
+def test_upload_429_is_sent_once(nasa_item):
+    """An IA-S3 upload PUT answered 429 is sent once and raises ``HTTPError``.
+
+    IA-S3 uploads have their own retry handling (503 only); the session's
+    retry policy and the task rerun retry must not reach them.
+    """
+    with IaRequestsMock(assert_all_requests_are_fired=False) as rsps:
+        rsps.add(responses.PUT, S3_URL_RE, status=429)
+        with pytest.raises(HTTPError) as caught:
+            nasa_item.upload(NASA_METADATA_PATH, access_key='a', secret_key='b')
+        puts = [c for c in rsps.calls if c.request.method == 'PUT']
+        assert len(puts) == 1
+    assert caught.value.response.status_code == 429
+
+
 def test_upload_file_keys(nasa_item):
     with IaRequestsMock(assert_all_requests_are_fired=False) as rsps:
         rsps.add(responses.PUT, S3_URL_RE, adding_headers=EXPECTED_S3_HEADERS)

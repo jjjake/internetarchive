@@ -795,7 +795,7 @@ class Item(BaseItem):
         if not isinstance(formats, (list, tuple, set)):
             formats = [formats]
 
-        item_files = deepcopy(self.files)
+        item_files = list(self.files)
         # Add support for on-the-fly files (e.g. EPUB).
         if on_the_fly:
             otf_files = [
@@ -809,22 +809,31 @@ class Item(BaseItem):
 
         if not any(k for k in [files, formats, glob_pattern]):
             for f in item_files:
-                yield self.get_file(str(f.get('name')), file_metadata=f)
+                yield self.get_file(str(f.get('name')), file_metadata=deepcopy(f))
+            return
 
+        # Preserve the first metadata entry for duplicate remote names.
+        first_metadata: dict[str | None, dict] = {}
         for f in item_files:
-            if f.get('name') in files:
-                yield self.get_file(str(f.get('name')))
-            elif f.get('format') in formats:
-                yield self.get_file(str(f.get('name')))
-            elif glob_pattern:
-                patterns = flatten_pipe_patterns(glob_pattern)
-                exclude_patterns = flatten_pipe_patterns(exclude_pattern)
+            first_metadata.setdefault(f.get('name'), f)
+        file_names = set(files)
+        file_formats = set(formats)
+        patterns = flatten_pipe_patterns(glob_pattern)
+        exclude_patterns = flatten_pipe_patterns(exclude_pattern)
+        for f in item_files:
+            name = f.get('name', '')
+            if name in file_names or f.get('format') in file_formats:
+                yield self.get_file(
+                    str(name), file_metadata=deepcopy(first_metadata.get(name, f))
+                )
+            elif patterns and not any(fnmatch(name, e) for e in exclude_patterns):
+                # Preserve existing multiplicity for overlapping glob patterns.
                 for p in patterns:
-                    if fnmatch(f.get('name', ''), p):
-                        if not any(
-                            fnmatch(f.get('name', ''), e) for e in exclude_patterns
-                        ):
-                            yield self.get_file(str(f.get('name')))
+                    if fnmatch(name, p):
+                        yield self.get_file(
+                            str(name),
+                            file_metadata=deepcopy(first_metadata.get(name, f)),
+                        )
 
     def _download_range_jobs(
         self,

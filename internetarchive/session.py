@@ -33,7 +33,6 @@ import locale
 import logging
 import os
 import platform
-import socket
 import sys
 import threading
 import warnings
@@ -53,13 +52,9 @@ from internetarchive import __version__, auth, catalog
 from internetarchive.config import get_config
 from internetarchive.item import Collection, Item
 from internetarchive.search import Search
-from internetarchive.utils import parse_dict_cookies, reraise_modify
+from internetarchive.utils import parse_dict_cookies
 
 logger = logging.getLogger(__name__)
-
-_ORIGINAL_SOCKET_CONNECT = socket.socket.connect
-_SOCKET_ALREADY_PATCHED = False
-_active_session_local = threading.local()  # shared thread-local for all sessions
 
 
 def _with_extended_err(params):
@@ -166,7 +161,9 @@ class ArchiveSession(requests.sessions.Session):
         self.user_email: str = user_email
         self.access_key: str = self.config.get('s3', {}).get('access')
         self.secret_key: str = self.config.get('s3', {}).get('secret')
-        self.http_adapter_kwargs: MutableMapping = http_adapter_kwargs or {}
+        self.http_adapter_kwargs: MutableMapping = dict(http_adapter_kwargs or {})
+        self._http_adapter_settings: dict[str, tuple[HTTPAdapter, dict]] = {}
+        self._connection_local = threading.local()
 
         self.headers = default_headers()  # type: ignore[assignment]
         default_user_agent = self._get_user_agent_string()
@@ -201,53 +198,34 @@ class ArchiveSession(requests.sessions.Session):
                         'urllib3',
                     )
 
-        # Monkey-patch socket.connect only once.  The guard prevents re-patching on every
-        # ArchiveSession instantiation.  Without it, each new session would re-capture
-        # socket.socket.connect — which is by then already the instrumented version — as
-        # its "_original", producing infinite mutual recursion the first time a socket is used.
-        global _SOCKET_ALREADY_PATCHED
-        if not _SOCKET_ALREADY_PATCHED:
-
-            def instrumented_connect(sock, address):
-                # _ORIGINAL_SOCKET_CONNECT is the real unpatched method, captured at
-                # module import time.  Calling it directly (not via self) guarantees
-                # we never end up calling the patched version accidentally.
-                result = _ORIGINAL_SOCKET_CONNECT(sock, address)
-                try:
-                    src_ip, src_port = sock.getsockname()
-                    dst_ip, dst_port = address
-                    _active_session_local.info = {
-                        'src': f"{src_ip}:{src_port}",
-                        'dst': f"{dst_ip}:{dst_port}",
-                        'src_ip': src_ip,
-                        'src_port': src_port,
-                        'dst_ip': dst_ip,
-                        'dst_port': dst_port,
-                    }
-                except Exception:
-                    _active_session_local.info = {}
-                return result
-
-            socket.socket.connect = instrumented_connect  # type: ignore[method-assign]
-            _SOCKET_ALREADY_PATCHED = True
-
     def get_connection_info(self) -> dict:
-        """Get connection info for the current thread.
+        """Return best-effort connection diagnostics for this session and thread.
 
-        Returns diagnostic information about the most recent socket connection
-        made by this thread, useful for debugging connection issues.
-
-        :returns: A dict containing connection details:
-                  - ``src``: Source IP:port string
-                  - ``dst``: Destination IP:port string
-                  - ``src_ip``: Source IP address
-                  - ``src_port``: Source port number
-                  - ``dst_ip``: Destination IP address
-                  - ``dst_port``: Destination port number
-
-                  Returns an empty dict if no connection info is available.
+        An empty dict is returned if the transport has no accessible live socket.
+        This does not instrument sockets owned by other libraries or sessions.
         """
-        return getattr(_active_session_local, 'info', {})
+        return dict(getattr(self._connection_local, 'info', {}))
+
+    def _record_connection_info(self, response):
+        # urllib3 may already have released the socket, especially for
+        # non-streaming responses. Diagnostic failure must never fail a request.
+        try:
+            connection = getattr(response.raw, 'connection', None)
+            sock = getattr(connection, 'sock', None)
+            if sock is None:
+                return
+            src_ip, src_port = sock.getsockname()[:2]
+            dst_ip, dst_port = sock.getpeername()[:2]
+            self._connection_local.info = {
+                'src': f'{src_ip}:{src_port}',
+                'dst': f'{dst_ip}:{dst_port}',
+                'src_ip': src_ip,
+                'src_port': src_port,
+                'dst_ip': dst_ip,
+                'dst_port': dst_port,
+            }
+        except Exception:
+            self._connection_local.info = {}
 
     def _get_user_agent_string(self) -> str:
         """Generate a User-Agent string to be sent with every request."""
@@ -301,13 +279,15 @@ class ArchiveSession(requests.sessions.Session):
         :param host: The host to mount your adapter to.
         """
         protocol = protocol or self.protocol
-        host = host or 'archive.org'
+        host = host or self.host
+        options = dict(self.http_adapter_kwargs)
         if max_retries is None:
-            max_retries = self.http_adapter_kwargs.get('max_retries', 3)
+            max_retries = options.get('max_retries', 3)
 
-        status_forcelist = status_forcelist or [429, 500, 501, 502, 503, 504]
+        if status_forcelist is None:
+            status_forcelist = [429, 500, 501, 502, 503, 504]
         if max_retries and isinstance(max_retries, (int, float)):
-            self.http_adapter_kwargs['max_retries'] = Retry(
+            options['max_retries'] = Retry(
                 total=max_retries,
                 connect=max_retries,
                 read=max_retries,
@@ -319,12 +299,28 @@ class ArchiveSession(requests.sessions.Session):
             )
 
         else:
-            self.http_adapter_kwargs['max_retries'] = max_retries
+            options['max_retries'] = max_retries
 
-        max_retries_adapter = HTTPAdapter(**self.http_adapter_kwargs)
-        # Don't mount on s3.us.archive.org, only archive.org!
-        # IA-S3 requires a more complicated retry workflow.
-        self.mount(f'{protocol}//{host}', max_retries_adapter)
+        prefix = f'{protocol}//{host}'
+        settings = dict(options)
+        retries = settings.pop('max_retries')
+        retry = Retry(0, read=False) if retries == 0 else Retry.from_int(retries)
+        previous = self._http_adapter_settings.get(prefix)
+        adapter = self.adapters.get(prefix)
+        if previous is not None and adapter is previous[0] and settings == previous[1]:
+            current = previous[0].max_retries
+            if current is retry or (
+                type(current) is Retry
+                and type(retry) is Retry
+                and vars(current) == vars(retry)
+            ):
+                return
+
+        max_retries_adapter = HTTPAdapter(**options)
+        self.mount(prefix, max_retries_adapter)
+        self._http_adapter_settings[prefix] = (max_retries_adapter, settings)
+        if previous is not None and previous[0] not in self.adapters.values():
+            previous[0].close()
 
     def set_file_logger(
         self, log_level: str, path: str, logger_name: str = 'internetarchive'
@@ -473,10 +469,9 @@ class ArchiveSession(requests.sessions.Session):
                 s3_auth = None
             resp = self.get(url, auth=s3_auth, **request_kwargs)
             resp.raise_for_status()
-        except Exception as exc:
-            error_msg = f'Error retrieving metadata from {url}, {exc}'
-            logger.error(error_msg)
-            raise type(exc)(error_msg)
+        except RequestException as exc:
+            logger.error('Error retrieving metadata from %s, %s', url, exc)
+            raise
         return resp.json()
 
     def search_items(
@@ -865,16 +860,15 @@ class ArchiveSession(requests.sessions.Session):
         """
         # Catch urllib3 warnings for HTTPS related errors.
         insecure = False
+        self._connection_local.info = {}
         with warnings.catch_warnings(record=True) as w:
             warnings.filterwarnings('always')
             try:
                 r = super().send(request, **kwargs)
-            except Exception as e:
-                try:
-                    reraise_modify(e, e.request.url, prepend=False)  # type: ignore
-                except Exception:
-                    logger.error(e)
-                    raise e
+            except RequestException as exc:
+                logger.error('%s', exc)
+                raise
+            self._record_connection_info(r)
             if self.protocol == 'http:':
                 return r
             insecure_warnings = ['SNIMissingWarning', 'InsecurePlatformWarning']
@@ -889,5 +883,6 @@ class ArchiveSession(requests.sessions.Session):
                 ' please see:\n\n\thttps://archive.org/services/docs/api'
                 '/internetarchive/troubleshooting.html#https-issues\n'
             )
+            r.close()
             raise RequestException(msg)
         return r

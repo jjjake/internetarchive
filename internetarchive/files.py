@@ -26,8 +26,11 @@ internetarchive.files
 
 import logging
 import os
+import shutil
 import socket
+import stat
 import sys
+import tempfile
 from contextlib import nullcontext, suppress
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -35,6 +38,7 @@ from time import sleep
 from urllib.parse import quote
 
 from requests.exceptions import (
+    ChunkedEncodingError,
     ConnectionError,
     ConnectTimeout,
     HTTPError,
@@ -223,7 +227,7 @@ class File(BaseFile):
         ignore_existing = False if ignore_existing is None else ignore_existing
         checksum = False if checksum is None else checksum
         checksum_archive = False if checksum_archive is None else checksum_archive
-        retries = retries or 2
+        retries = 2 if retries is None else retries
         ignore_errors = ignore_errors or False
         return_responses = return_responses or False
         no_change_timestamp = no_change_timestamp or False
@@ -232,9 +236,11 @@ class File(BaseFile):
             params.setdefault('cnt', '0')
         timeout = 12 if not timeout else timeout
         headers = headers or {}
+        original_headers = dict(headers)
         retries_sleep = 3  # TODO: exponential sleep
-        retrying = False  # for retry loop
-        resume = False  # True when auto-resuming a partial local download
+        external_fileobj = fileobj is not None
+        writes_to_path = not (external_fileobj or stdout or return_responses)
+        transfer_started = False
         # Whether the caller supplied an explicit Range header (case-insensitive).
         # An explicit range is an intentional partial fetch and must never trigger
         # auto-resume or full-file checksum validation.
@@ -243,57 +249,39 @@ class File(BaseFile):
         self.item.session.mount_http_adapter(max_retries=retries)
         file_path = file_path or self.name
 
-        if os.name == 'nt' and not return_responses:
-            file_path, _ = utils.sanitize_windows_relpath(
-                file_path,
-                verbose=bool(verbose),
-                printer=lambda m: print(m, file=sys.stderr),
-            )
+        parent_dir = ''
+        if writes_to_path:
+            if os.name == 'nt':
+                file_path, _ = utils.sanitize_windows_relpath(
+                    file_path,
+                    verbose=bool(verbose),
+                    printer=lambda m: print(m, file=sys.stderr),
+                )
+            if destdir:
+                os.makedirs(destdir, exist_ok=True)
+                file_path = os.path.join(destdir, file_path)
 
-        if destdir:
-            if not (return_responses or stdout):
-                try:
-                    os.makedirs(destdir, exist_ok=True)
-                except OSError:
-                    pass
-            if os.path.isfile(destdir):
-                raise OSError(f'{destdir} is not a directory!')
-            file_path = os.path.join(destdir, file_path)
-
-        # Windows sanitization handled earlier; legacy comment removed.
-
-        # Directory traversal guard (all platforms). Ensure target path is inside destdir
-        # (or cwd if none provided). Determine intended base directory.
-        intended_base = destdir if destdir else os.getcwd()
-        try:
+            intended_base = destdir if destdir else os.getcwd()
             if not utils.is_path_within_directory(
                 intended_base, os.path.abspath(file_path)
             ):
                 raise exceptions.DirectoryTraversalError(
                     f'Unsafe file path resolved outside destination directory: {file_path}'
                 )
-        except AttributeError:
-            # Fallback if DirectoryTraversalError not present (older versions); re-raise generic.
-            raise OSError(
-                f'Unsafe file path resolved outside destination directory: {file_path}'
-            )
-
-        parent_dir = os.path.dirname(file_path)
-
-        # Warn (not fail) if path length may cause Windows issues (>240 chars typical safe limit)
-        if os.name == 'nt' and len(os.path.abspath(file_path)) > 240:
-            log.warning('Long path may cause issues: %s', file_path)
-            if verbose:
-                print(
-                    f' warning: long path may cause issues: {file_path}',
-                    file=sys.stderr,
-                )
+            parent_dir = os.path.dirname(file_path)
+            if os.name == 'nt' and len(os.path.abspath(file_path)) > 240:
+                log.warning('Long path may cause issues: %s', file_path)
+                if verbose:
+                    print(
+                        f' warning: long path may cause issues: {file_path}',
+                        file=sys.stderr,
+                    )
 
         # Check if we should skip... (never when streaming to stdout: the
         # local filesystem is irrelevant to a stdout download).
         if (
-            not return_responses
-            and not stdout
+            writes_to_path
+            and not explicit_range
             and os.path.exists(file_path.encode('utf-8'))
         ):
             if checksum_archive:
@@ -338,14 +326,19 @@ class File(BaseFile):
                     return
 
         # Retry loop
+        force_full_download = False
+        verify_resumed = False
         while True:
+            headers = original_headers.copy()
+            resume = False
+            response = None
+            temporary_path = None
             try:
-                if parent_dir != '' and not (return_responses or stdout):
+                if parent_dir != '' and writes_to_path:
                     os.makedirs(parent_dir, exist_ok=True)
 
                 if (
-                    not return_responses
-                    and not stdout
+                    writes_to_path
                     and not ignore_existing
                     and self.name != f'{self.identifier}_files.xml'
                     and os.path.exists(file_path.encode('utf-8'))
@@ -358,9 +351,11 @@ class File(BaseFile):
                     # (Resume is also skipped for stdout, since seeking a pipe fails
                     # and there is no local partial file to append to.)
                     if (
-                        st.st_size != self.size
+                        0 < st.st_size < self.size
                         and not (checksum or checksum_archive)
                         and not explicit_range
+                        and self.md5
+                        and not force_full_download
                     ):
                         # Recompute the resume Range from the current file size on
                         # every attempt so it stays aligned with the seek offset
@@ -369,6 +364,7 @@ class File(BaseFile):
                         # Preserve any caller-supplied headers; only set Range.
                         headers = {**headers, "Range": f"bytes={st.st_size}-"}
                         resume = True
+                        verify_resumed = True
 
                 response = self.item.session.get(
                     self.url,
@@ -388,11 +384,43 @@ class File(BaseFile):
 
                 response.raise_for_status()
 
+                if resume:
+                    if response.status_code == 200:
+                        # The server ignored Range; replace, rather than append.
+                        resume = False
+                    else:
+                        content_range = response.headers.get('Content-Range', '')
+                        unit, _, value = content_range.partition(' ')
+                        interval, _, total = value.partition('/')
+                        start, _, end = interval.partition('-')
+                        if (
+                            response.status_code != 206
+                            or unit != 'bytes'
+                            or response.headers.get(
+                                'Content-Encoding', 'identity'
+                            ).lower()
+                            != 'identity'
+                            or start != str(st.st_size)
+                            or not end.isdecimal()
+                            or not total.isdecimal()
+                            or int(end) != int(total) - 1
+                            or int(total) != self.size
+                            or int(end) < st.st_size
+                        ):
+                            force_full_download = True
+                            raise OSError(
+                                f'Invalid resume Content-Range: {content_range!r}'
+                            )
+                        verify_resumed = True
+
                 # Check if we should skip based on last modified time...
                 if (
-                    not fileobj
-                    and not return_responses
-                    and not stdout
+                    writes_to_path
+                    and not explicit_range
+                    and not (checksum or checksum_archive)
+                    and not verify_resumed
+                    and not transfer_started
+                    and not force_full_download
                     and os.path.exists(file_path.encode('utf-8'))
                 ):
                     st = os.stat(file_path.encode('utf-8'))
@@ -410,7 +438,9 @@ class File(BaseFile):
                             return
 
                 elif return_responses:
-                    return response
+                    result = response
+                    response = None  # Transfer ownership to the caller.
+                    return result
 
                 if verbose:
                     total = int(response.headers.get('content-length', 0)) or None
@@ -430,15 +460,42 @@ class File(BaseFile):
                     # stdout is its own sink; never fall back to a local file,
                     # even on a retry (which must keep writing to the pipe).
                     fileobj = os.fdopen(sys.stdout.fileno(), 'wb', closefd=False)
-                elif not fileobj or retrying:
-                    if resume:
-                        fileobj = open(file_path.encode('utf-8'), 'rb+')
+                elif writes_to_path:
+                    if resume and not os.path.exists(file_path):
+                        force_full_download = True
+                        raise OSError('Local partial file disappeared before resume')
+                    if os.path.exists(file_path):
+                        # Preserve the original even when resuming a partial file.
+                        # Do not replace the symlink itself; replace its checked target.
+                        replacement_target = os.path.realpath(file_path)
+                        if not utils.is_path_within_directory(
+                            intended_base, replacement_target
+                        ):
+                            raise exceptions.DirectoryTraversalError(
+                                f'Unsafe replacement path: {replacement_target}'
+                            )
+                        replacement_mode = stat.S_IMODE(
+                            os.stat(replacement_target).st_mode
+                        )
+                        fileobj = tempfile.NamedTemporaryFile(
+                            mode='wb',
+                            dir=os.path.dirname(replacement_target),
+                            delete=False,
+                        )
+                        temporary_path = fileobj.name
                     else:
                         fileobj = open(file_path.encode('utf-8'), 'wb')
 
+                # Once a caller-owned stream has been entered, do not retry
+                # into a different destination or duplicate output on a pipe.
+                transfer_started = True
                 with fileobj, progress_bar as bar:
                     if resume:
-                        fileobj.seek(st.st_size)
+                        with open(file_path, 'rb') as partial:
+                            shutil.copyfileobj(partial, fileobj, length=chunk_size)
+                        if fileobj.tell() != st.st_size:
+                            force_full_download = True
+                            raise OSError('Local partial file changed during resume')
                     for chunk in response.iter_content(chunk_size=chunk_size):
                         if chunk:
                             size = fileobj.write(chunk)
@@ -447,35 +504,53 @@ class File(BaseFile):
                     if ors:
                         fileobj.write(os.environ.get("ORS", "\n").encode("utf-8"))
 
-                if resume:
-                    with open(file_path, 'rb') as fh:
-                        local_checksum = utils.get_md5(fh)
-                    try:
-                        assert local_checksum == self.md5
-                    except AssertionError:
+                if verify_resumed:
+                    with open(temporary_path or file_path, 'rb') as fh:
+                        local_checksum = (
+                            utils.get_md5(fh)
+                            if os.fstat(fh.fileno()).st_size == self.size
+                            else None
+                        )
+                    if local_checksum != self.md5:
+                        force_full_download = True
                         msg = (
                             f"\"{file_path}\" corrupt, "
                             "checksums do not match. "
                             "Remote file may have been modified, "
                             "retry download."
                         )
-                        os.remove(file_path.encode('utf-8'))
+                        if temporary_path is None:
+                            os.remove(file_path.encode('utf-8'))
                         raise exceptions.InvalidChecksumError(msg)
+                if temporary_path is not None:
+                    os.chmod(temporary_path, replacement_mode & 0o777)
+                    os.replace(temporary_path, replacement_target)
+                    temporary_path = None
                 break
             except (
                 RetryError,
                 HTTPError,
-                ConnectTimeout,
+                ConnectionError,
+                ChunkedEncodingError,
                 OSError,
                 ReadTimeout,
                 exceptions.InvalidChecksumError,
             ) as exc:
-                # A 416 (Range Not Satisfiable) is a permanent response to an
-                # explicit range request -- retrying cannot help, so fail fast.
+                # An automatic resume can fail when the remote file changed.
+                # Retry from zero; explicit Range requests still fail fast.
                 resp = getattr(exc, 'response', None)
                 unsatisfiable = getattr(resp, 'status_code', None) == 416
-                if retries > 0 and not unsatisfiable:
-                    retrying = True
+                if unsatisfiable and resume:
+                    force_full_download = True
+                    unsatisfiable = False
+                if (
+                    retries > 0
+                    and not unsatisfiable
+                    and (writes_to_path or not transfer_started)
+                ):
+                    if response is not None:
+                        response.close()
+                        response = None
                     retries -= 1
                     msg = (
                         'download failed, sleeping for '
@@ -496,21 +571,21 @@ class File(BaseFile):
                 else:
                     msg = f'error downloading file {file_path}, exception raised: {exc}'
                 log.error(msg)
-                # Never touch the local filesystem for a stdout download.
-                if not stdout:
-                    try:
-                        os.remove(file_path)
-                    except OSError:
-                        pass
+                # A failed transfer does not establish local file corruption.
                 if verbose:
                     print(f' {msg}', file=sys.stderr)
                 if ignore_errors:
                     return False
-                else:
-                    raise exc
+                raise
+            finally:
+                if temporary_path is not None:
+                    with suppress(FileNotFoundError):
+                        os.unlink(temporary_path)
+                if response is not None:
+                    response.close()
 
-        # Set mtime with timestamp from Last-Modified header
-        if not no_change_timestamp:
+        # Set mtime only on a file written by this download.
+        if writes_to_path and not no_change_timestamp:
             # If we want to set the timestamp to that of the original archive...
             with suppress(OSError):  # Probably file-like object, e.g. sys.stdout.
                 os.utime(file_path.encode('utf-8'), (0, last_mod_mtime))

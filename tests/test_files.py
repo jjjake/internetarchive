@@ -283,6 +283,9 @@ def test_stdout_retry_writes_to_stdout_not_local_file(
         def raise_for_status(self):
             pass
 
+        def close(self):
+            pass
+
         def iter_content(self, chunk_size):
             yield from self._chunks
 
@@ -305,13 +308,8 @@ def test_stdout_retry_writes_to_stdout_not_local_file(
     assert not os.path.exists(os.path.join(str(tmpdir), 'nasa_meta.xml'))
 
 
-def test_resume_retry_recomputes_range_from_current_size(
-    tmpdir, nasa_item, monkeypatch
-):
-    """On a retried auto-resume, the internal Range header must track the (grown)
-    local file size so it stays aligned with the seek offset. A stale Range from
-    the previous attempt would re-fetch already-written bytes and corrupt the file.
-    """
+def test_resume_retry_preserves_original_partial(tmpdir, nasa_item, monkeypatch):
+    """A failed atomic resume must not advance the original local file."""
     monkeypatch.setattr('internetarchive.files.sleep', lambda s: None)
     tmpdir.chdir()
     file_obj = nasa_item.get_file('nasa_meta.xml')
@@ -323,12 +321,18 @@ def test_resume_retry_recomputes_range_from_current_size(
     sent_ranges = []
 
     class _Resp:
-        def __init__(self, chunks, exc=None):
+        def __init__(self, chunks, start, exc=None):
             self._chunks = chunks
             self._exc = exc
-            self.headers = {}
+            self.status_code = 206
+            self.headers = {
+                'Content-Range': f'bytes {start}-{file_obj.size - 1}/{file_obj.size}',
+            }
 
         def raise_for_status(self):
+            pass
+
+        def close(self):
             pass
 
         def iter_content(self, chunk_size):
@@ -337,8 +341,8 @@ def test_resume_retry_recomputes_range_from_current_size(
                 raise self._exc
 
     seq = [
-        _Resp([b'ABCDE'], exc=ReadTimeout('boom')),  # writes 5 bytes then fails
-        _Resp([b'rest-of-data']),  # completes (checksum fails)
+        _Resp([b'ABCDE'], 100, exc=ReadTimeout('boom')),  # writes 5 bytes then fails
+        _Resp([b'rest-of-data'], 100),  # completes (checksum fails)
     ]
 
     def fake_get(url, **kwargs):
@@ -351,9 +355,11 @@ def test_resume_retry_recomputes_range_from_current_size(
     # rather than raising; we only care about the Range headers that were sent.
     file_obj.download(destdir=str(tmpdir), retries=1, ignore_errors=True)
 
-    # Attempt 1 resumed from 100; after writing 5 bytes the local file is 105,
-    # so the retry must request bytes=105- (not the stale bytes=100-).
-    assert sent_ranges == ['bytes=100-', 'bytes=105-']
+    # Atomic resume discards the failed temporary file, keeping the original
+    # partial file intact. Both attempts therefore start at the same offset.
+    assert sent_ranges == ['bytes=100-', 'bytes=100-']
+    with open(local, 'rb') as fh:
+        assert fh.read() == b'X' * 100
 
 
 def test_lowercase_range_header_suppresses_resume(tmpdir, nasa_item, monkeypatch):

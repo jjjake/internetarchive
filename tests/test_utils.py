@@ -12,9 +12,9 @@ def test_utils():
     with open(__file__, encoding='utf-8') as fh:
         list(internetarchive.utils.chunk_generator(fh, 10))
 
-    ifp = internetarchive.utils.IterableToFileAdapter([1, 2], 200)
-    assert len(ifp) == 200
-    ifp.read()
+    ifp = internetarchive.utils.IterableToFileAdapter([b'1', b'2'], 2)
+    assert len(ifp) == 2
+    assert ifp.read() == b'12'
 
 
 def test_needs_quote():

@@ -174,14 +174,17 @@ def get_md5(file_object) -> str:
     :param file_object: A file-like object opened in binary mode.
     :returns: The hexadecimal MD5 digest string.
     """
-    m = hashlib.md5()
-    while True:
-        data = file_object.read(8192)
-        if not data:
-            break
-        m.update(data)
     file_object.seek(0, os.SEEK_SET)
-    return m.hexdigest()
+    try:
+        m = hashlib.md5()
+        while True:
+            data = file_object.read(1024 * 1024)
+            if not data:
+                break
+            m.update(data)
+        return m.hexdigest()
+    finally:
+        file_object.seek(0, os.SEEK_SET)
 
 
 def chunk_generator(fp, chunk_size: int):
@@ -359,37 +362,29 @@ def iter_directory(directory: str):
 def recursive_file_count_and_size(files, item=None, checksum=False):
     """Count files and calculate total size, recursing into directories.
 
-    :param files: A filepath, list of filepaths, or dict mapping keys to filepaths.
+    :param files: A filepath, list or set of paths, dict mapping remote names to
+                  local paths, or a file metadata dict containing ``name``.
+                  Two-element tuples are remote-name/local-path pairs.
     :param item: An :class:`Item` object used for checksum comparison.
     :param checksum: If ``True``, skip files whose MD5 matches any file in ``item``.
     :returns: A tuple of (total_file_count, total_size_in_bytes).
     """
-    if not isinstance(files, (list, set)):
+    if isinstance(files, dict):
+        files = [files] if files.get('name') else files.values()
+    elif not isinstance(files, (list, set)):
         files = [files]
     total_files = 0
     total_size = 0
     if checksum is True:
-        md5s = [f.get('md5') for f in item.files]
+        md5s = {f.get('md5') for f in item.files}
     else:
-        md5s = []
-    if isinstance(files, dict):
-        # make sure to use local filenames.
-        _files = files.values()
-    else:
-        if isinstance(files[0], tuple):
-            _files = dict(files).values()
-        else:
-            _files = files
-    for f in _files:
-        try:
-            is_dir = os.path.isdir(f)
-        except TypeError:
-            try:
-                f = f[0]
-                is_dir = os.path.isdir(f)
-            except (AttributeError, TypeError):
-                is_dir = False
-        if is_dir:
+        md5s = set()
+    for f in files:
+        if isinstance(f, tuple):
+            _, f = f
+        elif isinstance(f, dict):
+            f = f['name']
+        if is_dir(f):
             it = iter_directory(f)
         else:
             it = [(f, None)]
@@ -403,7 +398,10 @@ def recursive_file_count_and_size(files, item=None, checksum=False):
                     lmd5 = get_md5(x)
                 if lmd5 in md5s:
                     continue
-            total_size += get_file_size(x)
+            size = get_file_size(x)
+            if size is None:
+                raise ValueError('Cannot determine file size')
+            total_size += size
             total_files += 1
     return total_files, total_size
 

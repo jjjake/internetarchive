@@ -152,6 +152,11 @@ def main(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     if args.rerun is not None and args.cmd:
         parser.error("argument -R/--rerun: not allowed with -c/--cmd")
 
+    # A rerun acts on a task that already has a priority, so the
+    # submission-only --reduced-priority would be silently dropped.
+    if args.rerun is not None and args.reduced_priority:
+        parser.error("argument -r/--reduced-priority: not allowed with -R/--rerun")
+
     # Tasks write API.
     if args.cmd:
         if args.get_rate_limit:
@@ -175,7 +180,6 @@ def main(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         r = args.session.rerun_task(
             args.rerun,
             data=args.data,
-            reduced_priority=args.reduced_priority,
         )
         result = r.json()
         if result.get("success"):

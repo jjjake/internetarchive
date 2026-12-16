@@ -3,6 +3,7 @@ import os
 import re
 import types
 from copy import deepcopy
+from unittest.mock import patch
 
 import pytest
 import responses
@@ -833,3 +834,18 @@ def test_modify_metadata(nasa_item, nasa_metadata):
         nasa_item.modify_metadata(md, access_key='a', secret_key='b')
         # Test that item re-initializes
         assert nasa_item.metadata['title'] == 'new title'
+
+
+def test_upload_tuple_counts_all_files_for_size_and_derive(tmp_path, nasa_item):
+    first = tmp_path / 'a.txt'
+    second = tmp_path / 'b.txt'
+    first.write_bytes(b'abc')
+    second.write_bytes(b'defg')
+    with patch.object(nasa_item, 'upload_file') as upload:
+        nasa_item.upload((str(first), str(second)), queue_derive=True)
+    assert upload.call_count == 2
+    assert upload.call_args_list[0].kwargs['headers']['x-archive-size-hint'] == '7'
+    assert [call.kwargs['queue_derive'] for call in upload.call_args_list] == [
+        False,
+        True,
+    ]

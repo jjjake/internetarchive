@@ -1701,7 +1701,8 @@ class Item(BaseItem):
         does not exist.
 
         :param files: The filepaths or file-like objects to upload
-                     (str, file, list, tuple, or dict).
+                     (str, file, list, tuple, or dict). A tuple of files
+                     is handled like a list.
 
         :param \*\*kwargs: Optional arguments that :func:`Item.upload_file()` takes.
 
@@ -1746,7 +1747,9 @@ class Item(BaseItem):
                 total_files = 1
             else:
                 files = list(files.items())
-        if not isinstance(files, (list, tuple)):
+        if isinstance(files, tuple):
+            files = list(files)
+        elif not isinstance(files, list):
             files = [files]
         if all(isinstance(f, dict) and f.get('name') for f in files):
             total_files = len(files)

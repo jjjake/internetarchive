@@ -66,7 +66,7 @@ def setup(subparsers):
         "-i",
         "--ignore-existing",
         action="store_true",
-        help="Clobber files already downloaded",
+        help="Skip files that already exist locally",
     )
     parser.add_argument(
         "-C", "--checksum", action="store_true", help="Skip files based on checksum"

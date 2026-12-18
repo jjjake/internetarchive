@@ -14,7 +14,7 @@ Using ``pipx`` ensures the CLI is isolated, easy to upgrade, and globally access
 
    If you just want to try out the ``ia`` CLI without installing anything, you can use the prebuilt binary instead. See the :ref:`binaries` section below for details.
 
-**Prerequisite:** Make sure you have ``pipx`` installed. For installation instructions, see the `pipx installation guide <https://pipx.pypa.io/stable/installation/>`_.
+**Prerequisite:** Make sure you have ``pipx`` installed. For installation instructions, see the `pipx installation guide <https://pipx.pypa.io/stable/how-to/install-pipx.html>`_.
 
 1. Install ``internetarchive`` using ``pipx``:
 

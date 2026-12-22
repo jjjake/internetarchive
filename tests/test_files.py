@@ -1,3 +1,4 @@
+import io
 import os
 import re
 from unittest.mock import patch
@@ -117,6 +118,60 @@ def test_file_download_sends_range_header(tmpdir, nasa_item):
         file_obj = nasa_item.get_file('nasa_meta.xml')
         file_obj.download(destdir=str(tmpdir), headers={'Range': 'bytes=0-3'})
         assert rsps.calls[-1].request.headers.get('Range') == 'bytes=0-3'
+
+
+def test_file_download_leaves_caller_fileobj_open(tmpdir, nasa_item):
+    """A file-like object passed in by the caller is the caller's to close.
+
+    Downloading into an ``io.BytesIO`` must leave it open, so its contents
+    can still be read afterwards.
+    """
+    tmpdir.chdir()
+    buf = io.BytesIO()
+    with IaRequestsMock(assert_all_requests_are_fired=False) as rsps:
+        rsps.add(
+            responses.GET,
+            DOWNLOAD_URL_RE,
+            body='test content',
+            adding_headers=EXPECTED_LAST_MOD_HEADER,
+        )
+        file_obj = nasa_item.get_file('nasa_meta.xml')
+        assert file_obj.download(fileobj=buf) is True
+
+    assert not buf.closed
+    assert buf.getvalue() == b'test content'
+    # Nothing was written to a local file of the same name.
+    assert not os.path.exists(os.path.join(str(tmpdir), 'nasa_meta.xml'))
+
+
+def test_file_download_still_closes_files_it_opens(tmpdir, nasa_item):
+    """Without a caller-supplied fileobj, the local file opened by download()
+    is closed once the download finishes."""
+    tmpdir.chdir()
+    opened = []
+    real_open = open
+
+    def tracking_open(*args, **kwargs):
+        fh = real_open(*args, **kwargs)
+        opened.append(fh)
+        return fh
+
+    with IaRequestsMock(assert_all_requests_are_fired=False) as rsps:
+        rsps.add(
+            responses.GET,
+            DOWNLOAD_URL_RE,
+            body='test content',
+            adding_headers=EXPECTED_LAST_MOD_HEADER,
+        )
+        file_obj = nasa_item.get_file('nasa_meta.xml')
+        with patch('builtins.open', tracking_open):
+            file_obj.download(destdir=str(tmpdir))
+
+    written = [fh for fh in opened if 'w' in fh.mode]
+    assert written
+    assert all(fh.closed for fh in written)
+    with open(os.path.join(str(tmpdir), 'nasa_meta.xml'), 'rb') as fh:
+        assert fh.read() == b'test content'
 
 
 def test_item_download_headers_propagate(tmpdir, nasa_item):

@@ -191,7 +191,9 @@ class File(BaseFile):
         :param ignore_errors: Don't fail if a single file fails to
                               download, continue to download other files.
         :param fileobj: Write data to the given file-like object
-                        (e.g. sys.stdout).
+                        (e.g. sys.stdout). The object is not closed when
+                        the download finishes; closing it is left to the
+                        caller.
         :param return_responses: Rather than downloading files to disk, return
                                  a list of response objects.
         :param no_change_timestamp: If True, leave the time stamp as the
@@ -239,6 +241,8 @@ class File(BaseFile):
         # An explicit range is an intentional partial fetch and must never trigger
         # auto-resume or full-file checksum validation.
         explicit_range = any(k.lower() == 'range' for k in headers)
+
+        caller_fileobj = fileobj
 
         self.item.session.mount_http_adapter(max_retries=retries)
         file_path = file_path or self.name
@@ -436,7 +440,15 @@ class File(BaseFile):
                     else:
                         fileobj = open(file_path.encode('utf-8'), 'wb')
 
-                with fileobj, progress_bar as bar:
+                # Only close file objects opened here. A file-like object
+                # passed in by the caller (e.g. an io.BytesIO) is left open,
+                # so the caller can still read from it afterwards.
+                if fileobj is caller_fileobj:
+                    sink = nullcontext(fileobj)
+                else:
+                    sink = fileobj
+
+                with sink, progress_bar as bar:
                     if resume:
                         fileobj.seek(st.st_size)
                     for chunk in response.iter_content(chunk_size=chunk_size):

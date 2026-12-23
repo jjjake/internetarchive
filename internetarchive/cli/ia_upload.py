@@ -224,10 +224,14 @@ def main(args, parser):  # noqa: PLR0912,C901
     # TODO: Refactor to deal with PLR0912 and C901
     # add type hints
     """
-    Main entry point for 'ia upload'.
+    Main entry point for 'ia upload', validating metadata before requests.
     """
     args.metadata = args.metadata or {}
     args.header = args.header or {}
+
+    for key in args.metadata:
+        if not is_valid_metadata_key(key):
+            parser.error(f"--metadata: invalid metadata key {key!r}")
 
     check_if_file_arg_required(args, parser)
 

@@ -42,6 +42,59 @@ def test_ia_upload_invalid_identifier(capsys, caplog):
     assert "Identifier can only contain alphanumeric" in err
 
 
+def test_ia_upload_invalid_metadata_key(capsys, tmpdir_ch):
+    """Reject malformed metadata keys before making an HTTP request."""
+    with open('test.txt', 'w') as fh:
+        fh.write('foo')
+
+    with IaRequestsMock() as rsps:
+        ia_call(
+            ['ia', 'upload', 'nasa', 'test.txt', '--metadata', '"collection:example"'],
+            expected_exit_code=2,
+        )
+        assert not rsps.calls
+
+    assert 'invalid metadata key' in capsys.readouterr().err
+
+
+def test_ia_upload_valid_metadata_keys(tmpdir_ch):
+    """Keep quoted values, repeated keys, and indexed keys valid."""
+    with open('test.txt', 'w') as fh:
+        fh.write('foo')
+
+    with IaRequestsMock() as rsps:
+        rsps.add_metadata_mock('nasa')
+        rsps.add(
+            responses.PUT,
+            f'{PROTOCOL}//s3.us.archive.org/nasa/test.txt',
+            body='',
+            content_type='text/plain',
+        )
+        ia_call(
+            [
+                'ia',
+                'upload',
+                'nasa',
+                'test.txt',
+                '--metadata',
+                'title:A "quoted" title',
+                '--metadata',
+                'subject:first',
+                '--metadata',
+                'subject:second',
+                '--metadata',
+                'custom[0]:value',
+            ]
+        )
+
+        headers = [c.request.headers for c in rsps.calls if c.request.method == 'PUT']
+        assert len(headers) == 1
+        assert headers[0]['x-archive-meta00-title'] == 'uri(A%20%22quoted%22%20title)'
+        assert headers[0]['x-archive-meta00-subject'] == 'first'
+        assert headers[0]['x-archive-meta01-subject'] == 'second'
+        assert headers[0]['x-archive-meta00-custom'] == 'value'
+
+
 def test_ia_upload_status_check(capsys):
     with IaRequestsMock() as rsps:
         rsps.add(

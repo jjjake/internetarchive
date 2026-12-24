@@ -29,7 +29,7 @@ from collections.abc import Mapping
 from copy import copy
 from typing import NoReturn
 
-from requests import Request, Response
+from requests import HTTPError, Request, Response
 
 from internetarchive import item
 from internetarchive.cli.cli_utils import MetadataAction, QueryStringAction
@@ -361,9 +361,12 @@ def main(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     formats = set()
     responses: list[bool | Response] = []
 
-    item = args.session.get_item(
-        args.identifier, request_kwargs={'params': args.parameters}
-    )
+    try:
+        item = args.session.get_item(
+            args.identifier, request_kwargs={'params': args.parameters}
+        )
+    except HTTPError as exc:
+        parser.exit(1, f"{exc}\n")
 
     # Check existence of item.
     if args.exists:

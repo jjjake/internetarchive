@@ -56,3 +56,21 @@ def test_subject_semicolon_split_strips_whitespace(capsys):
         ia_call(['ia', 'metadata', 'nasa', '--remove', 'subject:bar'])
         _out, err = capsys.readouterr()
         assert 'success' in err
+
+
+def test_ia_metadata_forbidden_html(capsys):
+    with IaRequestsMock() as rsps:
+        rsps.add(
+            responses.GET,
+            "https://archive.org/metadata/blocked-item",
+            status=403,
+            content_type="text/html",
+            body="<html>Item not available</html>",
+        )
+        ia_call(["ia", "metadata", "blocked-item"], expected_exit_code=1)
+
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "blocked-item" in err
+    assert "403" in err
+    assert "<html>" not in err

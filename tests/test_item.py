@@ -81,6 +81,35 @@ def test_get_files(nasa_item):
     assert files == expected_files
 
 
+@pytest.mark.parametrize(
+    'filters',
+    [
+        {'files': 'nasa.epub'},
+        {'formats': 'EPUB'},
+        {'glob_pattern': '*.epub'},
+    ],
+)
+def test_get_files_filtered_derivative_metadata(nasa_item, filters):
+    original = deepcopy(nasa_item.files)
+    (epub,) = nasa_item.get_files(on_the_fly=True, **filters)
+    assert epub.name == 'nasa.epub'
+    assert epub.format == 'EPUB'
+    assert epub.otf is True
+    assert nasa_item.files == original
+
+
+def test_get_files_filtered_metadata_is_independent(nasa_item):
+    (file,) = nasa_item.get_files('nasa_meta.xml')
+    file.metadata['format'] = 'changed'
+    assert nasa_item.get_file(file.name).format != 'changed'
+
+
+def test_get_files_overlapping_patterns_yield_each_file_once(nasa_item):
+    files = nasa_item.get_files(glob_pattern='*.xml|*_meta.xml')
+    names = [f.name for f in files]
+    assert names.count('nasa_meta.xml') == 1
+
+
 def test_get_files_by_name(nasa_item):
     files = nasa_item.get_files('globe_west_540.jpg')
     assert {f.name for f in files} == {'globe_west_540.jpg'}

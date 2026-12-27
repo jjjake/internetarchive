@@ -777,7 +777,7 @@ class Item(BaseItem):
         :param on_the_fly: Include on-the-fly derivative files (EPUB, MOBI,
                           DAISY, MARCXML) that are generated on request.
 
-        :yields: :class:`File` objects matching the specified criteria.
+        :yields: :class:`File` objects with independent copies of the matching metadata.
 
         Usage::
 
@@ -795,7 +795,7 @@ class Item(BaseItem):
         if not isinstance(formats, (list, tuple, set)):
             formats = [formats]
 
-        item_files = deepcopy(self.files)
+        item_files = list(self.files)
         # Add support for on-the-fly files (e.g. EPUB).
         if on_the_fly:
             otf_files = [
@@ -807,24 +807,17 @@ class Item(BaseItem):
             for format, file_name in otf_files:
                 item_files.append({'name': file_name, 'format': format, 'otf': True})
 
-        if not any(k for k in [files, formats, glob_pattern]):
-            for f in item_files:
-                yield self.get_file(str(f.get('name')), file_metadata=f)
-
+        patterns = flatten_pipe_patterns(glob_pattern)
+        exclude_patterns = flatten_pipe_patterns(exclude_pattern)
+        unfiltered = not (files or formats or patterns)
         for f in item_files:
-            if f.get('name') in files:
-                yield self.get_file(str(f.get('name')))
-            elif f.get('format') in formats:
-                yield self.get_file(str(f.get('name')))
-            elif glob_pattern:
-                patterns = flatten_pipe_patterns(glob_pattern)
-                exclude_patterns = flatten_pipe_patterns(exclude_pattern)
-                for p in patterns:
-                    if fnmatch(f.get('name', ''), p):
-                        if not any(
-                            fnmatch(f.get('name', ''), e) for e in exclude_patterns
-                        ):
-                            yield self.get_file(str(f.get('name')))
+            name = f.get('name', '')
+            if not (unfiltered or name in files or f.get('format') in formats):
+                if not any(fnmatch(name, p) for p in patterns):
+                    continue
+                if any(fnmatch(name, p) for p in exclude_patterns):
+                    continue
+            yield self.get_file(str(name), file_metadata=deepcopy(f))
 
     def _download_range_jobs(
         self,

@@ -1,5 +1,6 @@
 import os
 import re
+from io import BytesIO
 
 import pytest
 import responses
@@ -245,6 +246,16 @@ def test_upload():
             del headers['user-agent']
             assert headers == expected_s3_headers
             assert req.url == f'{PROTOCOL}//s3.us.archive.org/nasa/nasa.json'
+
+
+def test_upload_remote_filenames(nasa_mocker):
+    files = {'report.json': NASA_METADATA_PATH, 'notes.txt': BytesIO(b'notes')}
+    requests = upload(
+        'nasa', files, access_key='test_access', secret_key='test_secret', debug=True
+    )
+    assert [request.url for request in requests] == [
+        f'{PROTOCOL}//s3.us.archive.org/nasa/{name}' for name in files
+    ]
 
 
 def test_upload_validate_identifier():

@@ -254,8 +254,11 @@ def upload(
 
     :param identifier: The globally unique Archive.org identifier for a given item.
 
-    :param files: The filepaths or file-like objects to upload. This value can be an
-                  iterable or a single file-like object or string.
+    :param files: A local path string, a named seekable binary file object, or a list
+                  of these. Convert generators to lists before calling ``upload()``.
+                  To choose remote names, map them to local paths or seekable binary
+                  file objects, e.g. ``{'remote.txt': 'local.txt'}``. Use this form
+                  for unnamed files. The key ``name`` is reserved for file metadata.
 
     :param metadata: Metadata used to create a new item. If the item already
                      exists, the metadata will not be updated -- use ``modify_metadata``.

@@ -76,6 +76,23 @@ def test_file_metadata_patch_operations(metadata, expected, sample_metadata):
     assert patch == expected
 
 
+def test_file_metadata_patch_for_file_in_subdirectory():
+    files_metadata = [
+        {"name": "test.txt", "title": "old"},
+        {"name": "sub/test.txt", "title": "old"},
+    ]
+    patch = prepare_files_patch(
+        metadata={"title": "new"},
+        files_metadata=files_metadata,
+        target="files/sub/test.txt",
+        append=False,
+        append_list=False,
+        insert=False,
+        expect={},
+    )
+    assert patch == [{'op': 'replace', 'path': '/title', 'value': 'new'}]
+
+
 @pytest.mark.parametrize(
     ("metadata", "expected"),
     [

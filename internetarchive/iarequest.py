@@ -509,7 +509,7 @@ def prepare_files_patch(
     :param expect: Dict of expectations for server-side validation.
     :returns: A list of JSON Patch operations, or empty list if file not found.
     """
-    filename = target.split('/')[1]
+    filename = target.split('/', 1)[1]
     for file_meta in files_metadata:
         if file_meta.get('name') == filename:
             return prepare_patch(
